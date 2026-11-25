@@ -180,6 +180,61 @@ outcome. (Bash-greppable: one URL per bullet.)
   (BAR0+0x300000) ROM dry-run gating. Cloned 2026-11-11; pinned record in
   `work/upstream/` CLONES.md.
 
+## Found 2026-11-25 (user-provided pointer → material discovery)
+
+- https://github.com/nlzy/turing-unlock — HEAD `417f333263ff169e8f449c931b70db9dfd7b8ef4`
+  (2026-10-26, v2.0.0, created 2026-10-24, 375★, 4 commits, no tags/releases),
+  module+packaging GPL-2.0-only, generated firmware NVIDIA-MIT (`licenses/`;
+  no root LICENSE, per-file SPDX headers — GitHub license field null). Self-
+  described **Turing adaptation of Zagitta/gpu-unlock**, but an **independent
+  reimplementation** (not a GitHub fork): ~2.2k-line standalone pre-driver
+  kernel module `turing_unlock.ko` for TU102 (tested: 2080 Ti `1e07`/`1e04`)
+  with TU104/TU106 IDs listed "not tested". Flow read in `kernel/turing_unlock/`:
+  skip-if-driven or powered-down → dirty WPR2/boot-state (`0x1fa824/28`,
+  `0x1180f8`) → PCIe FLR → layout from live `0x100ce0`/`0x625f04` (poll ~3 s,
+  devinit-after-FLR race documented) → wait GFW → **FWSEC extracted from ROM
+  BAR by independent byte parser** (`vbios.c`, image sigs 0xAA55/0x4E56/0xBB77,
+  data sigs PCIR/NPDS/RGIS; "no firmware-owned pointer trusted as host
+  pointer") → FWSEC fire for FRTS/WPR2 (`0x11821c` bit17 readiness,
+  `scratch0e`+WPR2 check) → signed Booter + V67 payload (`0xfa00`) writing
+  `SS0=0x88888888`/`SS1=0x8` at the same FEAT block we pin
+  (`0x409664/0x40966c`, PLM `0x409650`, readout `0x409668`) with **complete ACR
+  mutex-3 release** and normal Booter finalize return. Initramfs early-load via
+  mkinitcpio/initramfs-tools/dracut drop-ins; activation only via
+  `turing_unlock.targets=all|<PCI addrs>`; TU102 serialized one-at-a-time
+  under a module mutex. Firmware assets generated at build time from **two
+  pinned sha256-checked NVIDIA 610.43.03 inputs** — note the *second* differs
+  from the Zagitta line above: Arch `nvidia-utils-610.43.03-1-x86_64_v3.pkg.tar.zst`
+  (not the .run) feeds `generate_v67.py`. `docs/Difference between Ampere and
+  Turing.md` is a dense TU102-vs-GA100-vs-GA102 payload table (WprMeta,
+  canary `0x6140`, SP/return slots, `dma_copy_block`/`booterVerifyLsSignatures`/
+  `main`/`csb_*` code addresses, FRTS-availability, finalize-state `0x1180f8`
+  second-fire `0x29` trap) — directly cross-checkable against our claim-90hx
+  GA100 port.
+  **Why it matters here:** (1) only standalone in-OS pre-driver `.ko` for our
+  exact family — our 50HX line ships pre-OS EFI unlock + patched stockflow
+  driver, and `claim-90hx/` is GA100; file-for-file the module descends the
+  same Zagitta chain as claim-90hx (shared `gfw_eval`/`diagnostic`/booter/
+  layout structure) = best cross-review sibling for our TU102 V67 work.
+  (2) **CMP 50HX `10de:1e09` is NOT in `supported_ids`** (`main.c:16-24`:
+  1e03/1e04/1e07/1e2d/1e2e + TU104/106; no CMP/Quadro at all — open issue
+  #16 requests Quadro series). Adding the ID is trivial; unproven part is
+  whether CMP FWSEC/ACR state behaves like consumer TU102 — our stockflow
+  canary work (`0x1E0910DE`, patches 01/02/05) already answers the payload-
+  side questions for 50HX, so this module is the candidate in-OS carrier.
+  (3) Tracker intel, unread in depth (TODO): **#13 Tesla T10 (`1e37`, datacenter
+  TU102) = +0%, "Vendor Unlocked"** — vendor-lock control datapoint adjacent
+  to CMP; #22 dual 2080 Ti NVLink report naming a **4th FWSEC descriptor
+  offset**; **#28 Turing `0x91` on Windows/UEFI: two root causes (sub-4GB
+  staging lock, WPR2-vs-GSP-halt race)** — feeds our EFI path; #19 unlock OK
+  but `RmInitAdapter` `NV_ERR_INVALID_DATA` on 580.178.04/595.99.02 (driver-
+  version failure mode); #14 eGPU impossible (early-load requirement); #3/#4/
+  #5/#6/#20/#23/#24/#25/#31 success matrix across TU102/104/106 drivers
+  580–615. (4) **#21/#30: deb ships only an initramfs-tools drop-in, so on
+  dracut backends the module silently never reaches the initramfs** — same
+  packaging trap our deb/initramfs work navigated; their fix shape worth
+  comparing. Cloned 2026-11-25; pinned record in `work/upstream/` CLONES.md.
+
 ## NVIDIA firmware inputs (Zagitta build deps, pinned)
 
 - https://download.nvidia.com/XFree86/NVIDIA-kernel-module-source/NVIDIA-kernel-module-source-610.43.03.tar.xz
