@@ -35,6 +35,7 @@ REPOS=(
   "impacifist/Windows-GPU-UNLOCK"      # Zagitta Windows port
   "haohervchb/Turing-unlock"           # Kohak executor upstream
   "nlzy/turing-unlock"                 # TU102 pre-driver kernel module (Zagitta adaptation) — our exact silicon
+  "nvdriver/nvdriver"                  # clean-room MIT driver reimplementation (580.178.04 parity; MIT tu10x booter blobs, GSP-620 audit) — renamed from QuixiAI/nvdriver 2026-12-04 (#520)
   "physicsdolphin/nv-uefi-unlocker"    # consumer-line EFI unlocker (credits us; GA100 excl.)
   "MindAllik/GPU-Tensor-Unlock-Universal" # consumer-line GUI suite, RTX 20/30/40 only
 )
@@ -63,6 +64,29 @@ BATCH2=(
   "https://huggingface.co/TOTORONG/AD103_win_unlocker" # board-specific Ada UEFI research
 )
 
+# Batch 3 (2026-12-04) — GitHub sweep beyond the tracked-prose closure:
+# unlock-lineage repos found by search (cmp/gpu/tensor unlock, 50hx, 90hx,
+# 170hx, speed select) that are not corpus members and not forks of members.
+BATCH3=(
+  "lixiangwuxian/cmpunlocker-efi"      # lineage-ROOT's own UEFI pre-boot unlocker (170HX: Gen2-Gen4, 10→40GB, SM/TPC, P2P, config-driven, chainloads via StartImage)
+  "applepines/cmp170hx-windows-uefi"   # pre-boot EFI + stock-signed Windows driver on 20C2: 80GiB + Gen3/Gen4, zero driver patches
+  "satspace-cpu/cmp170hx-linux-p2p"    # 4× 80GiB 170HX at Gen4 x16 measured (2026-11-26) + P2P guide — strongest link-speed evidence in CMP-land
+  "Aubrey3281/90hx-vfi"                # GA102 90HX fuse attack via PWMVID voltage-fault-injection (Manli 220d); honest NOT-unlocked + goldilocks grading — external probe of our Gen3 fuse wall
+  "RomanKern89/cmp50hx-unlock"         # independent TU102 50HX line: FFMA+DP4A 1/32 clamp, PRE-BIND userspace unlock carrier, Gen2 behind PLX switches
+  "rjohny55/cmp50-unlock"              # independent 50HX 20GB line: own 610.43.03 patches, 4-card Gen2 x16 + 12/12-pair P2P, idle governor
+  "FASTCHIP/cmp50hx_20GB_X16_BTC79X5"  # 20GB-variant 50HX on X79 backplane: BIOS ReBAR/MMIOH mods + BAR1 P2P recipe (answers NeithOS 20GB-mod question)
+  "sczhengyabin/a100-unlock-lite"      # pre-bind kernel module for flashed-A100 (20b5): FP64/+4SM/P2P/ECC/HBM clocks in one transaction
+  "sayhellotojungle/cmp170hx-ffcalc"   # fuse-potential calculator + asserted burn planner (per-UUID); the "ffcalc line" physicsdolphin's reading-notes cite
+  "sayhellotojungle/esp32-ga100vfi"    # ESP32-S3 voltage-glitch permanent unlock toolchain (GA100) — permanence route beyond RIR
+  "scvxzf1/gpulock"                    # read-only BAR0 SM-speed-select lock inspector (GA10x + CMP 50HX/TU102) — gpu-peek analog by a physicsdolphin contributor
+  "ngthaihoc/CMP30HXmodtoGEN2"         # Windows CMP 30HX/40HX Gen2 x16 tool v3.2 (Go) incl. Riot-Vanguard handling — new Turing-SKU Gen2 lever
+  "kagenouReal/P2UNLOCK"               # Windows P104-100/101 PCIe x8/x16 + Gen2 requester — skbskhud sibling on Windows
+  "6Robert123/cmp100-100-unlock"       # GP100 CMP 100-100 6→12 GiB HBM unlock (Linux); Gen2/x16 explicitly open — Pascal family data
+  "Qi-2007/90HXWindowsUnlock"          # 23★ Windows 90HX unlock + status + idle power (.NET) — Windows-side fleet UX reference
+  "darkmaniac7/cmp-wiki-data"          # daily JSON snapshots of cmp.wiki (recipes/platforms/confirmations) — machine-readable ecosystem state feed
+  "lesj0610/cmpunlocker"               # lixiangwuxian-lineage fork; PR #6 (merged 2026-12-04): fuse-gated Gen2/Gen3 auto-step-down retrain (reads OPT_DISABLE_GEN3_SPEED 0x820250 + LINK_CAP 0x88084, LNKSTA-confirmed) — pattern ported into tools/gen2-service
+)
+
 clone_url() { [[ "$1" == http* ]] && printf '%s' "$1" || printf 'https://github.com/%s' "$1"; }
 slug_of()    { local s="${1#*://}"; s="${s#*.co/}"; s="${s#*.com/}"; printf '%s' "${s//\//-}"; }
 
@@ -87,6 +111,8 @@ scan() { # $1=repo-or-url  $2=name-of-manifest-lines-array
 
 for r in "${REPOS[@]}";   do scan "$r" L1; done
 for r in "${BATCH2[@]}";  do scan "$r" L2; done
+declare -a L3=()
+for r in "${BATCH3[@]}";  do scan "$r" L3; done
 
 {
   echo "# Upstream clone corpus — provenance manifest"
@@ -119,6 +145,20 @@ for r in "${BATCH2[@]}";  do scan "$r" L2; done
   echo "| Repo | Pinned HEAD | Commit date | Path | Live remote |"
   echo "|---|---|---|---|---|"
   printf '%s\n' "${L2[@]}"
+  echo
+  echo "## Batch 3 — GitHub sweep additions (2026-12-04)"
+  echo
+  echo "Unlock-lineage repos found via GitHub search (cmp/gpu/tensor unlock, 50hx,"
+  echo "90hx, 170hx, speed select), deduped against batches 1-2 and against forks"
+  echo "of corpus members: independent 50HX lines, the lineage root's own EFI"
+  echo "unlocker, GA100 Gen4 x16 evidence, GA102 fuse VFI research, fuse-burn"
+  echo "planners, read-only lock inspectors, Windows-side levers, and the"
+  echo "cmp.wiki data snapshots. Rationale per repo in the REPOS array comment;"
+  echo "campaign relevance in docs/cmp90hx/SOURCES.md (Found 2026-12-04 sweep)."
+  echo
+  echo "| Repo | Pinned HEAD | Commit date | Path | Live remote |"
+  echo "|---|---|---|---|---|"
+  printf '%s\n' "${L3[@]}"
   if (( ${#FAILED[@]} )); then
     echo
     echo "Failed to clone (verify name/availability):"
@@ -140,5 +180,5 @@ for r in "${BATCH2[@]}";  do scan "$r" L2; done
 } > "$MANIFEST"
 
 echo "manifest -> $MANIFEST (drift: ${drift_count} repos have newer upstream HEAD)"
-printf '%s\n' "${L1[@]}" "${L2[@]}" | sed 's/|//g'
+printf '%s\n' "${L1[@]}" "${L2[@]}" "${L3[@]}" | sed 's/|//g'
 if (( ${#FAILED[@]} )); then printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1; fi
