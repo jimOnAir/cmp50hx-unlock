@@ -4250,6 +4250,176 @@ xp3g_gen2_booter_phase(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
     Print(L"xp3g-gen2:   nv.c gate may still catch PLM0-open window)\n");
 }
 
+/* ==== Stage-P Gen2: 8-write booter-privileged policy chain (gate OFF) ====
+ * docs/cmp90hx/uefi-migration-verdict.md §"Gen2-in-UEFI architecture":
+ * the Stage-P register policy of patch 04 (patches/cmp50hx/
+ * 04-cmp50-pcie-gen2.patch — mask/bit semantics copied from its
+ * re-apply + policy_ok blocks verbatim) moved INTO the Booter/V67 payload
+ * transaction, pre-OS. The Stage K half (LTSSM kick 0x8872c<-6, bridge
+ * retrain) STAYS IN-OS in this design — this function never kicks.
+ *
+ * Mechanism = the proven per-write refill pattern (upstream v2.97 pair,
+ * adopted by ticket 13's xp3g_gen2_booter_phase above): patch the V67
+ * payload's RAM copy parameter slots {value@+0xf948, addr@+0xf960},
+ * wbinvd, re-run the signed booter; the chain's fixed FEAT prefix frames
+ * (PLM/SS0/SS1, hardcoded upstream in the 40HX-lineage blob) re-latch
+ * idempotently on every run and the slot frame performs the ONE extra
+ * privileged write. One booter transaction per Stage-P write — our blob
+ * is the preservation copy that PREDATES the claim module's recipe
+ * tables, so its live capacity per launch is 1 slot write; the
+ * physicsdolphin falcgen grammar (per-write unit 0x2C bytes, depth 328
+ * hardware bound, FIELD-PROVEN 2..=328 on TU102) is the multi-write
+ * reference — see efi-unlock/STAGE-P-NOTES.md.
+ *
+ * Unlike xp3g_gen2_booter_phase this chain takes its re-run through
+ * booter_load_tu102_direct — the loader proven on this silicon by the
+ * [9] main transaction (TU102 is BOOT_DIRECT: IMEM/DMEM port-load; the
+ * v67 DMA loader kept by ticket 13 is the GA102-lineage inherited path) —
+ * and every write is read-back-verified fail-closed: any mismatch (or a
+ * failed transaction) stops the chain, names the register, and defers
+ * Gen2 to the OS. Host BAR0 READS of these registers are safe pre-OS
+ * (the xp3g post-reads and patch-04's diag rows); host WRITES are not
+ * (issue #25, 2026-09-17 gate: 0x8e1b0 closed pre-OS), hence the chain.
+ *
+ * Gate: COMPILE-TIME DEFAULT OFF. Bench builds enable compilation with
+ * EXTRA_CFLAGS=-DSTAGE_P_GEN2=1 efi-unlock/build.sh; the arm then still
+ * requires the runtime marker file U40X_STAGE_P_MARKER on the boot ESP
+ * (upstream \tx-*.txt convention: presence = enable, zero-byte file).
+ * Without that marker the [10b] flow keeps today's xp3g_gen2_booter_phase
+ * call byte-identically; without the compile flag the shipped behavior is
+ * unchanged (preprocessor drops the whole block). */
+#ifndef STAGE_P_GEN2
+#define STAGE_P_GEN2 0
+#endif
+
+#if STAGE_P_GEN2
+/* Marker protocol (see STAGE-P-NOTES.md): file \50hx_stage_p.txt in the
+ * root of the ESP that booted us (same volume as \50hx_log.txt and the
+ * 50hx_prom_pin.sha256 read by u40x_prom_gate). Presence enables;
+ * contents are ignored (zero bytes recommended). */
+#define U40X_STAGE_P_MARKER L"\\50hx_stage_p.txt"
+
+/* V67 payload parameter slots (payload-image offsets, not BAR0): the
+ * single {value, addr} frame the booter executes per re-run (v2.97 /
+ * ticket-13 grammar, identical to xp3g_gen2_booter_phase). */
+#define STAGE_P_SLOT_VALUE_OFF  0xf948u
+#define STAGE_P_SLOT_ADDR_OFF   0xf960u
+
+#define STAGE_P_ABS 0u   /* value = set;              rb == set          */
+#define STAGE_P_RMW 1u   /* value = (rd|set) & ~clr;  (rb&mask)==expect  */
+
+/* The 8 Stage-P writes, in patch-04 order; set/clr/mask/expect encode
+ * patch 04's re-apply expressions and its policy_ok checks 1:1.
+ * 0x88610 VSEC_HIERARCHY has no common/cmp50hx_regs.h macro yet (the
+ * patch-04/regs split) — literal here, cited from patch 04:190-191. */
+typedef struct {
+    UINT32 addr;
+    CONST CHAR16 *nm;
+    UINT32 mode;
+    UINT32 set;
+    UINT32 clr;
+    UINT32 mask;
+    UINT32 expect;
+} StagePWrite;
+
+static const StagePWrite u40x_stage_p_writes[] = {
+    /* 1. XP3G PLM gate open — must ride INSIDE the privileged payload
+     * window: host writes are rejected while 0x8e1b0 != 0xffffffff. */
+    { CMP50_REG_PCIE_XP3G_PLM0, L"XP3G_PLM0", STAGE_P_ABS,
+      0xFFFFFFFFu, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu },
+    /* 2. PRIV_MISC_1: set 11|13, clear 12|14 */
+    { CMP50_REG_PCIE_MISC1, L"PRIV_MISC_1", STAGE_P_RMW,
+      (1u << 11) | (1u << 13), (1u << 12) | (1u << 14),
+      (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14),
+      (1u << 11) | (1u << 13) },
+    /* 3. XP3G_VAL0 <- 0 */
+    { CMP50_REG_PCIE_XP3G_VAL0, L"XP3G_VAL0", STAGE_P_ABS,
+      0u, 0u, 0xFFFFFFFFu, 0u },
+    /* 4. XP3G_OVR0 <- 1 */
+    { CMP50_REG_PCIE_XP3G_OVR0, L"XP3G_OVR0", STAGE_P_ABS,
+      1u, 0u, 0xFFFFFFFFu, 1u },
+    /* 5. VSEC_HIERARCHY: clear 12, set 0 */
+    { 0x00088610u, L"VSEC_HIERARCHY", STAGE_P_RMW,
+      1u, 1u << 12, (1u << 12) | 1u, 1u },
+    /* 6. CYA_0: clear 2 (DIS_G2 chicken) */
+    { CMP50_REG_PCIE_CYA0, L"CYA_0", STAGE_P_RMW,
+      0u, 1u << 2, 1u << 2, 0u },
+    /* 7. LINK_CONFIG_0 MAX_RATE[19:18] <- 2 */
+    { CMP50_REG_PCIE_CFG0, L"LINK_CONFIG_0", STAGE_P_RMW,
+      2u << 18, 3u << 18, 3u << 18, 2u << 18 },
+    /* 8. PL_LINK_RATE bits[19:18]: set 0x00040000, mask 0x00060000 —
+     * Turing encoding, NOT the GA100 whole-word 0x00240036. */
+    { CMP50_REG_PCIE_PL_RATE, L"PL_LINK_RATE", STAGE_P_RMW,
+      0x00040000u, 0x00060000u, 0x00060000u, 0x00040000u },
+};
+
+/* Presence test on the boot ESP via the production u40x_esp_read
+ * (same SFS channel the PROM-pin gate uses; a zero-byte marker reads
+ * back len 0 and still counts as present). */
+static BOOLEAN
+u40x_stage_p_marker(EFI_HANDLE IH)
+{
+    char junk[8];
+    UINTN len = 0;
+    BOOLEAN present = u40x_esp_read(IH, U40X_STAGE_P_MARKER, junk,
+                                    sizeof(junk), &len);
+    Print(L"stage-p: marker %s %s\n", U40X_STAGE_P_MARKER,
+          present ? L"present - Stage-P arm enabled" : L"absent");
+    return present;
+}
+
+/* TRUE = all 8 writes landed and verified by readback; FALSE = the chain
+ * stopped fail-closed at the first mismatch (named in the log). Never
+ * touches 0x8872c (LTSSM kick) and never writes config space. */
+static BOOLEAN
+u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
+                  UINT32 band)
+{
+    UINTN i;
+    UINT32 booterExit = 0;
+    EFI_STATUS st = EFI_SUCCESS;
+
+    Print(L"\n=== stage-p: 8-write Gen2 policy chain (M1; kick stays in-OS) ===\n");
+    if (!v67Phys || !ucodePhys) {
+        Print(L"stage-p: no booter context (v67=0x%lx ucode=0x%lx) - refused\n",
+              v67Phys, ucodePhys);
+        return FALSE;
+    }
+    for (i = 0; i < sizeof(u40x_stage_p_writes) / sizeof(u40x_stage_p_writes[0]); i++) {
+        const StagePWrite *w = &u40x_stage_p_writes[i];
+        volatile UINT32 *pv, *pa;
+        UINT32 rd, wr, rb;
+        BOOLEAN ok;
+
+        /* host read for the RMW seed: safe (diagnostic reads are the
+         * xp3g/patch-04 precedent); it is the WRITE that needs privilege */
+        rd = mmio_read32(w->addr);
+        wr = (w->mode == STAGE_P_ABS) ? w->set : ((rd | w->set) & ~w->clr);
+
+        pv = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_VALUE_OFF);
+        pa = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_ADDR_OFF);
+        *pv = wr;
+        *pa = w->addr;
+        __asm__ volatile("wbinvd" ::: "memory");
+
+        st = booter_load_tu102_direct(wprMetaPhys, ucodePhys, band, &booterExit);
+        rb = mmio_read32(w->addr);
+        ok = !EFI_ERROR(st) && ((rb & w->mask) == w->expect);
+        Print(L"stage-p: %u/8 %s rd=0x%08x wrote=0x%08x st=%r halt=0x%08x "
+              L"rb=0x%08x %s\n",
+              (UINTN)(i + 1), w->nm, rd, wr, st, booterExit, rb,
+              ok ? L"OK" : L"MISMATCH");
+        if (!ok) {
+            Print(L"stage-p: FAIL-CLOSED at write %u (%s) - policy incomplete, "
+                  L"no kick, Gen2 deferred to the OS\n", (UINTN)(i + 1), w->nm);
+            return FALSE;
+        }
+    }
+    Print(L"stage-p: POLICY_OK 8/8 readbacks verified (Stage K stays in-OS)\n");
+    return TRUE;
+}
+#endif /* STAGE_P_GEN2 */
+
 /* ==== gsp_ga10x.bin loader via SimpleFileSystem (LEGACY helper) ====
  * The main flow reads the firmware with raw BlockIo instead — SFS
  * operations hang on some AMI firmwares (see preload_bootmgfw). */
@@ -6462,9 +6632,26 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
         else
             Print(L"[50HX] PLM closed — no booter effect observed\n");
     }
-    /* ---------- [10b] 615-gen2-h2 ticket 13: XP3G Gen2 via booter ---------- */
-    if (is_unlocked())
+    /* ---------- [10b] 615-gen2-h2 ticket 13: XP3G Gen2 via booter ----------
+     * STAGE_P_GEN2 bench builds: with the \50hx_stage_p.txt marker on the
+     * ESP, the 8-write Stage-P chain REPLACES this call entirely — its
+     * write set covers PLM0/OVR0/VAL0 (ticket-13's three), and matrix M1
+     * (uefi-migration-verdict.md) measures survival with NO kick/TLS from
+     * pre-OS, so xp3g's config-space half must not run alongside it;
+     * fail-closed also means no xp3g fallback (no retrain on a partial
+     * policy). Marker absent = the line below is today's behavior. */
+    if (is_unlocked()) {
+#if STAGE_P_GEN2
+        if (u40x_stage_p_marker(ImageHandle))
+            (void)u40x_stage_p_gen2(wprMetaPhys, ucodePhys, v67Phys,
+                                    u40x_phys_is_high(v67Phys) ? STAGE_BAND_HIGH
+                                                               : STAGE_BAND_LOW);
+        else
+            xp3g_gen2_booter_phase(wprMetaPhys, ucodePhys, v67Phys);
+#else
         xp3g_gen2_booter_phase(wprMetaPhys, ucodePhys, v67Phys);
+#endif
+    }
 
     if (warm_attempted) {
     /* v89: SEC2 Sanitize（cyridd kgspCmp40SanitizeSec2AfterExploit 简版——

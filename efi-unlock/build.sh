@@ -25,6 +25,9 @@ EFIOUT=50HXUNLK.EFI
 echo "=== 1. compile $SRC ==="
 # EXTRA_CFLAGS lets the bench pipeline (tools/50hx-build.sh) inject the
 # build stamp -DU40X_BUILD_STAMP="..."; empty by default = stock compile.
+# Bench-only feature arm: EXTRA_CFLAGS=-DSTAGE_P_GEN2=1 compiles the
+# Stage-P Gen2 8-write booter chain (default OFF; runtime marker
+# \50hx_stage_p.txt still required — see STAGE-P-NOTES.md).
 gcc -c -O2 -fno-stack-protector -fpic -ffreestanding \
     -fno-asynchronous-unwind-tables -fno-unwind-tables \
     -fshort-wchar -mno-red-zone -maccumulate-outgoing-args \

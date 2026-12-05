@@ -383,6 +383,39 @@ Retained for the next porter; all fixes are in the code with comments:
   `s_vbiosPatchInterfaceData`); `TRANSCFG(4)=0x15` (COHERENT_SYSMEM |
   MEM_TYPE_PHYSICAL).
 
+## Cross-upstream operating rules (2026-12)
+
+Settled behavior from the pinned upstream checkout
+(`work/upstream/physicsdolphin-nv-uefi-unlocker`, v2.2.0) that constrains
+any flow added here; cited paths are inside that checkout.
+
+- **FLR is per-family, not global** (their settled `tx-no-flr` rules,
+  `release/RELEASE-NOTES-2.2.0.en.md`): 20-series must NOT FLR — FEAT PLM
+  does not survive FLR (relocks `0xffffff8f`; corroborated by our own FLR
+  root-cause record in [`../findings.md`](../findings.md), "90HX Gen2 live
+  on llm2"). 30-series must FLR (no-FLR is architecturally unreachable).
+  40-series: both work — the Windows driver FLRs the function itself at
+  init. Encode per-device in the payload dispatcher, not operator memory.
+- **XVE access works only inside the claim+SBR window** (their ablation,
+  `docs/evidence/tu106-pstraps-inos-probe/README.md` round 11: no-SBR
+  hard-hangs within ~4 ms of `REBAR: BEGIN`, before any write prints —
+  the page is reset-gated). A second SBR in the same transaction
+  re-latches written ReBAR config away (`RELEASE-NOTES-2.2.0.en.md`,
+  rebar_then_tx lesson) — never double-SBR when combining flows.
+- **Gen2 knob is power-cycle-volatile** (their S4 round,
+  `docs/gate-inventory.md`: Gen3 capability vector fully restored after
+  rail-off). Per-boot UEFI replay is the design — consistent with this
+  README's model. Warm-reboot persistence is board-specific: it does NOT
+  hold on our llm2 host ([`../findings.md`](../findings.md)).
+- **ReBAR boundaries if/when we adopt their `tx-rebar` pattern**
+  (0x88610 advertise + 0x88bc0 select via XVE mirrors, NV_30_DXE
+  template, `RELEASE-NOTES-2.2.0.en.md`): probe the per-card ceiling
+  first (their TU106 datum, pstraps-inos-probe round 6: 1 G survives /
+  2 G instant hang); placement demand = advertised max aligned window;
+  overflow => Code-12 death class (their four-boundary domain).
+- **Architecture + bench matrix (M1–M5)** for moving Gen2/ReBAR into
+  UEFI: [`../docs/cmp90hx/uefi-migration-verdict.md`](../docs/cmp90hx/uefi-migration-verdict.md).
+
 ## Repository layout
 
 - `unlock50x_v1.c` — the application (header documents every change from
