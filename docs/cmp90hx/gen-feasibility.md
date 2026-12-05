@@ -155,12 +155,65 @@ answer is to be recorded on that ticket.
 | GA100 PJTAG PLM `0xc840`/`0xc848` | 90HX/GA102 | region returns `0xbadf1xxx` — unmapped | rejoin16 notes §Open questions |
 | pre-OS retrain (any card) | both | host hang (X99/X299); retired | issue #25, README |
 
+## Delta 2026-12-04 — 40HX Gen3 investigation + clean-room trainer (QuixiAI)
+
+New corpus material since this doc's 2026-10-30 verdict, neither of which
+changes the matrix but both sharpen *where* the boundary sits:
+
+- **CMP 40HX (TU106) — dedicated Gen3 investigation, NOT achieved**
+  (`work/upstream/Cyridd-cmpunlocker/docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md`,
+  306 lines, offline analysis of 615.78.08 GSP + host RM): read-side Gen3
+  veto at `0x21250[0]`, CMP SKU classification `0x2157c[0]/0x21580[0]`, all
+  three observed `0x00000001` at four bootstrap points on a live B550 host
+  (SHA-pinned logs); GA100's Gen3 pair (`0x820250/0x820580`) shares the
+  read-side role but "does not establish a portable write sequence"; the
+  recovered software filter is `bIsFmodel` (simulation flag), not a write
+  gate. Writability of the override remains **unverified** — i.e. on 40HX
+  the Gen3 blocker is a *software veto with unknown gate*, not (yet) proven
+  burned like our 90HX `DISABLE_SW_OVERRIDE`. Note also their validated
+  production path is **Gen2 x16** on 40HX — full width, unlike llm2's
+  x4-wired 90HX — making 40HX the best non-GA100 Gen3 research target if
+  anyone picks it up.
+- **QuixiAI/nvdriver ships the training half** (`src/nvidia/src/gpu/pcie_bif.rs`:
+  `apply_pcie_gen_override_with_upstream` + `force_link_speed_with_retrain`,
+  their #168 "mining card Gen1→Gen2 / legacy host Gen3"): XVE `LNKCTL2` TLS
+  write clamped to `min(device_max, upstream_max)` + retrain bit + poll +
+  rollback on timeout, with upstream-bridge TLS save/restore. Convergent
+  implementation, but it derives `device_max` from live `LnkCap` — so on
+  cards where capability is fuse-shadowed to 2.5 GT/s (90HX first-party
+  reads above) the trainer has nothing to climb to. Confirms our model:
+  the *trainer is commodity; the capability gate is the problem*. Worth
+  watching whether their GA100 `Route::BothGsp` CMP path ever wires a
+  `cmp_fuse`-style override (their product table already admits 170HX
+  `2082`/`20b9`/`20c2`).
+- **Precision on the 170HX guide (re-read at pin):** the Gen3 enablement is
+  a **volatile software fuse override** (`cmp_fuse_gen3=0` clearing
+  `OPT_DISABLE_GEN3_SPEED 0x820250`/`OPT_PCIE_BOOT_GEN3_DIS 0x820580` at
+  probe) — no fuse burn, no VBIOS flash; the RIR writer
+  (`lixiangwuxian/170hx-rir-tool`) is the separate *optional permanence*
+  path. Validation scope: two cards at 8 GT/s x16 (`LnkSta`-proven), one
+  card lost during a transition (not counted as pass). `RMPcieLinkSpeed=5`
+  enables Gen2+Gen3 fields (value `4` was Gen3-only) — matters if we ever
+  retest the registry combo; note `RmForceEnableGen2`/`RMPcieLinkSpeed` via
+  `NVreg_RegistryDwords` remains GSP-boot-toxic on our stockflow cards.
+
+Net: the verdict matrix stands — **Gen3 proven only on GA100 (170HX)**,
+Gen2 ceiling on GA102/TU106/TU102, with 40HX holding the softest
+(non-burned, unverified-gate) blocker and 50HX still owning the open
+`RMPcieLinkSpeed` policy-value lead from §50HX Gen3 above.
+
 ## Sources
 
 Canonical full link ledger: `docs/cmp90hx/SOURCES.md` (all user-provided +
 discovered URLs, with reflection pointers). Subset relevant to this page:
 
 - lixiangwuxian/170hx_tips — `Gen3_unlock_en.md` (GA100 guide, device `2082`).
+- Cyridd/cmpunlocker —
+  `docs/research/PCIE_GEN3_CMP40HX_RESEARCH.md` (40HX Gen3 veto study, Gen2
+  x16 production) — pinned in `work/upstream/`.
+- QuixiAI/nvdriver — `src/nvidia/src/gpu/pcie_bif.rs` (TLS+retrain override,
+  rollback, #168), `src/nvidia/src/hardware.rs` `CMP_UNLOCK_PRODUCTS`
+  (GA100 170HX/90HX/70HX admission) — pinned `97a67dfc` 2026-12-03.
 - jdowning100/cmpunlocker — `90hx/0016-6104303-cmp90hx-stockflow-rejoin16-pcie-jtag-plm.patch`, `90HX-GEN2-RESEARCH-NOTES.md`, `bench/rejoin16-apply-all.sh` (proven 36-row apply table incl. warm fast-path), `systemd/cmp90hx-gen2.service`.
 - pearlfortune/cmpunlocker v0.1.28 — compute unlock / stockflow base (MIT); lineage bendy2/cmp90hx V67.
 - WildFlash1st/cmp90hx-unlock @ `76940ae583281daa2b883518a2e89b56c11d3a46` — vendored as `docs/cmp90hx/` (its "fused" verdict superseded by rejoin16).
