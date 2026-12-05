@@ -1,0 +1,32 @@
+# Throwaway-VM verification of deb/postrm purge hygiene (gaps 9-11).
+#
+# Proves on clean Ubuntu that after `apt-get remove && apt-get purge`:
+#   * every file the package or bench experiments created is gone or
+#     backup-moved (/root/cmp50hx-unlock-purge-leftovers-*, *-orphan-modules-*)
+#   * the lineage pin AND the legacy cmp-unlock-nvidia pin are removed,
+#     un-blocking stock nvidia-* candidates
+#   * no orphan nvidia kernel modules remain on disk
+#
+# Usage (from this directory; needs Vagrant + VirtualBox + any deb of the
+# package at the repo root, see build-deb.sh):
+#   cp /path/to/cmp50hx-unlock_*_amd64.deb ../../
+#   UBUNTU=24.04 vagrant up        # or 26.04; re-check: vagrant provision
+#   vagrant destroy -f
+# The full PASS/FAIL summary is printed by the provisioning run
+# (VAGRANT_REMOVAL_GREEN / _RED).
+box = ENV.fetch("UBUNTU", "24.04")
+
+Vagrant.configure("2") do |config|
+  config.vm.box = "cloud-image/ubuntu-#{box}"
+  config.vm.provider "virtualbox" do |vb|
+    vb.memory = 4096
+    vb.cpus = 2
+    vb.gui = false
+  end
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+  deb = Dir["#{__dir__}/../../cmp50hx-unlock_*_amd64.deb"].sort.last
+  abort "no cmp50hx-unlock_*_amd64.deb at repo root (build one with build-deb.sh)" unless deb
+  config.vm.provision "file", source: deb, destination: "/home/vagrant/#{File.basename(deb)}"
+  config.vm.provision "file", source: "#{__dir__}/removal-test.sh", destination: "/home/vagrant/removal-test.sh"
+  config.vm.provision "shell", path: "#{__dir__}/removal-test.sh"
+end
