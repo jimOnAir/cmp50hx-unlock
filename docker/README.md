@@ -12,6 +12,16 @@ recipe that reinstalled packages and re-downloaded the 440 MB NVIDIA
 
     CMP_DEB_REV=20261113.gtuu9 bash tools/docker-deb.sh [--out DIR]
 
+Lifecycle contract runs (install/upgrade/purge legs) use the third image:
+
+    docker build -t cmp50hx-lifecycle:latest -f docker/Dockerfile.lifecycle docker/
+    CMP_DEB_REV=$(date +%Y%m%d).local bash tools/docker-deb.sh --out dist \
+      && bash tools/docker-lifecycle.sh            # auto-picks newest dist/*.deb
+
+`tools/docker-lifecycle.sh` only scans `dist/` unless given an explicit deb
+path; `cmp50hx-lifecycle` has no git/curl, so raw build calls inside it need
+`CMP_DEB_REV` set (the wrapper does this automatically).
+
 Facts measured 2026-11-13:
 
 - warm run (images built, cache mounted): **~57 s** end to end

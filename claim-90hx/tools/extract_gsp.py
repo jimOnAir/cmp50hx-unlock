@@ -67,6 +67,12 @@ def extract_members(installer: Path, names: tuple[str, ...], expected_version: s
         try:
             with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
                 result = read_members(archive, names)
+            # read_members returns at the last wanted member; drain the rest
+            # of the decompressed payload so zstd finishes naturally instead
+            # of dying on the closed pipe — that SIGPIPE (child rc -13) raced
+            # the deb build as exit 141 (2026-12-05, llm2-era repro).
+            while process.stdout.read(1 << 20):
+                pass
             if process.wait() != 0:
                 raise ValueError("zstd could not read the installer payload")
             return result
