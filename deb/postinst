@@ -314,6 +314,15 @@ if [[ ${running_has_module} -eq 1 ]] && ! lsmod | grep -q '^nvidia '; then
     fi
 fi
 
+# --- dead-generation hygiene -------------------------------------------------
+# Packages from our own lineage left in rc state (removed, config kept) also
+# keep their config files — e.g. the pre-rename cmp90hx-unlock-nvidia kept an
+# apt pin with Pin-Priority -1 that made every stock nvidia driver look
+# "not available" on llm2 2026-12-05. Surface them; removal is left to the
+# operator (it touches dpkg state beyond this transaction).
+rc_pkgs="$(dpkg -l 2>/dev/null | awk '$1=="rc" && $2 ~ /^cmp(50|90)hx/ {printf "%s ", $2}' || true)"
+[[ -n "${rc_pkgs:-}" ]] && warn "removed-but-configured leftovers of our lineage: ${rc_pkgs% } — clean with: sudo dpkg --purge ${rc_pkgs% }"
+
 cat <<EOF
 
 PASS_CMP50HX_UNLOCK_DEB
@@ -324,7 +333,9 @@ Log        : ${log_file}
 Live check : ${live_check}
 Initramfs  : ${initramfs_state}
 ESP unlock : ${esp_state}
-Apt pins   : ${apt_pins_summary}
+Apt pins   : ${apt_pins_summary} (while installed, apt cannot install/upgrade
+               stock NVIDIA driver packages — that is the llm2-615-drift guard;
+               sudo apt purge cmp50hx-unlock removes the pin, see Rollback)
 Boot flow  : cmp50hx-boot.service enabled (verdict + Gen2 readiness gate)
 Idle governor: enabled (starts at boot; disable: sudo systemctl disable --now cmp-idle-governor)
 ReBAR      : default 16 GiB; for 32 GiB edit /etc/modprobe.d/cmp50hx-unlock.conf (cmp50_rebar_size=9)

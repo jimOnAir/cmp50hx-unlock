@@ -84,6 +84,20 @@ if [[ -e /etc/apt/preferences.d/cmp50hx-unlock ]]; then
     log "removed leftover apt pin file (prerm never ran)"
 fi
 
+# --- gap 9: pins left by dead generations of this lineage --------------------
+# cmp90hx-unlock-nvidia (pre-rename package) wrote
+# /etc/apt/preferences.d/cmp-unlock-nvidia with Pin-Priority -1 and its own
+# uninstall never removed it: observed on llm2 2026-12-05 hiding every stock
+# nvidia candidate as an opaque "no installation candidate" for a full debug
+# session. These file names belong exclusively to our lineage, so an
+# unconditional sweep is safe even when no dpkg database entry remains.
+for legacy_pin in /etc/apt/preferences.d/cmp-unlock-nvidia \
+                  /etc/apt/preferences.d/cmp90hx-unlock*; do
+    [[ -e "${legacy_pin}" ]] || continue
+    rm -f "${legacy_pin}"
+    log "removed stale lineage apt pin ${legacy_pin} (owning package generation is gone)"
+done
+
 # --- leftover NVIDIA userland (only if prerm never ran) ---------------------
 if [[ -x /usr/bin/nvidia-uninstall ]]; then
     log "uninstalling leftover NVIDIA userland via /usr/bin/nvidia-uninstall"
@@ -121,6 +135,38 @@ sweep_claim
 
 # --- gpu-unlock-peek purge (map gtuu-mining ticket 10) ------------------------
 sweep_peek
+
+# --- gap 10: orphan NVIDIA module files --------------------------------------
+# Earlier generations dropped nvidia*.ko(.xz/.zst) into updates/dkms/ under
+# DKMS tree names this script no longer knows; dpkg owns nothing of them and
+# depmod ranks updates/dkms above distro paths — observed on llm2 2026-12-05
+# where 610.43.03 files survived every sweep and silently shadowed the
+# distro driver (modinfo resolved 610.43.03 on a "driverless" host). Any
+# remaining nvidia module file in updates/dkms without a dpkg owner is moved
+# to a dated backup (never deleted) and depmod refreshed per kernel.
+orphan_backup=""
+for kernel in /lib/modules/*/; do
+    kernel="${kernel#/lib/modules/}"; kernel="${kernel%/}"
+    [[ -d "/lib/modules/${kernel}/updates/dkms" ]] || continue
+    for mod in ${module_list}; do
+        for ext in ko ko.xz ko.zst; do
+            f="/lib/modules/${kernel}/updates/dkms/${mod}.${ext}"
+            [[ -e "${f}" ]] || continue
+            dpkg -S "${f}" >/dev/null 2>&1 && continue
+            if [[ -z "${orphan_backup}" ]]; then
+                orphan_backup="/root/cmp50hx-unlock-orphan-modules-$(date +%Y%m%d-%H%M%S)"
+                mkdir -p "${orphan_backup}"
+                log "orphan NVIDIA module files found (no dpkg owner):"
+            fi
+            mv -f "${f}" "${orphan_backup}/" && log "  moved ${f}"
+        done
+    done
+    command -v depmod >/dev/null 2>&1 && run_cmd depmod -a "${kernel}"
+done
+if [[ -n "${orphan_backup}" ]]; then
+    ver_now="$(modinfo -F version nvidia 2>/dev/null || true)"
+    warn "orphan modules preserved under ${orphan_backup}; post-sweep modinfo nvidia: ${ver_now:-none (driverless, as expected)}"
+fi
 
 # --- fallback firmware copies tracked by postinst ----------------------------
 # The .run uninstaller only removes what IT installed; when postinst had to
@@ -171,6 +217,31 @@ if command -v update-initramfs >/dev/null 2>&1; then
 fi
 
 if [[ "${1:-remove}" == "purge" ]]; then
+    # --- gap 11: our file names outside the dpkg manifest ---------------------
+    # Bench-era copies deployed before these tools were packaged (and
+    # postinst-adjacent scripts never added to the file list) survived purge
+    # on llm2 2026-12-05: /usr/local/sbin/50hx-* + gpu-unwedge.sh,
+    # /usr/lib/cmp50hx-unlock/90hx-*.sh and an /etc/grub.d unlock-fallback
+    # fragment. They misrepresent installed state to the next operator, so
+    # sweep exactly these lineage-owned names into a dated backup; anything
+    # else in those directories is foreign and stays.
+    leftover_backup="/root/cmp50hx-unlock-purge-leftovers-$(date +%Y%m%d-%H%M%S)"
+    for d in /usr/local/sbin /usr/lib/cmp50hx-unlock; do
+        for n in 50hx-boot 50hx-boothealth 50hx-gate cmp50hx-gen2 \
+                 gpu-unwedge.sh 90hx-boot-ladder.sh 90hx-solo.sh; do
+            [[ -e "${d}/${n}" ]] || continue
+            mkdir -p "${leftover_backup}"
+            mv -f "${d}/${n}" "${leftover_backup}/" && log "swept bench-era file ${d}/${n} to backup"
+        done
+        rmdir "${d}" 2>/dev/null || true
+    done
+    if [[ -e /etc/grub.d/40_custom_unlock_fallback ]]; then
+        mkdir -p "${leftover_backup}"
+        mv -f /etc/grub.d/40_custom_unlock_fallback "${leftover_backup}/" \
+            && log "swept /etc/grub.d/40_custom_unlock_fallback to backup"
+        command -v update-grub >/dev/null 2>&1 && run_cmd update-grub
+    fi
+
     rm -rf "${state_dir}"
     rm -f "${log_file}"
     # install-initramfs.sh keeps up to 3 pre-rebuild initrd backups for its
@@ -180,6 +251,9 @@ if [[ "${1:-remove}" == "purge" ]]; then
     rm -f /boot/initrd.img-*.cmp50-bak-*
     shopt -u nullglob
     log "purged ${state_dir}, ${log_file} and the /boot initrd rollback backups"
+    for b in /root/cmp50hx-unlock-orphan-modules-* /root/cmp50hx-unlock-purge-leftovers-*; do
+        [[ -d "${b}" ]] && log "kept sweep backup: ${b}"
+    done
 fi
 
 # Note: /etc/modprobe.d/cmp-unlock.conf and /etc/modprobe.d/cmp50hx-unlock.conf
