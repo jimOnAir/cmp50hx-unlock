@@ -1,0 +1,38 @@
+# Stage K of the UEFI Gen2 architecture (docs/cmp90hx/uefi-migration-verdict.md):
+# tiny in-OS finisher. No network dependencies (by design — link training
+# must not wait on networking). No driver or modprobe interaction: the
+# binary works with the nvidia driver bound or unbound and never loads,
+# unloads or patches anything.
+#
+# Device filtering lives in the binary, not the unit: sysfs device dirs
+# are named by BDF, so ConditionPathExistsGlob cannot select by
+# vendor:device; gen2-kick exits 0-noop when no 10de:1e09 is present.
+# After=Wants on systemd-udev-settle keeps the device enumeration
+# complete before the one run.
+
+[Unit]
+Description=CMP 50HX PCIe Gen2 finisher (re-apply Stage-P, TLS, kick/retrain)
+Documentation=file:/usr/local/share/gen2-service/RUNBOOK-M1.md
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+# --wait-driver = service mode (Zagitta #377/#378): the finisher waits
+# for the nvidia driver to bind, sleeps GEN2_APPLY_DELAY_MS (GSP-RM
+# reverts the link to Gen1 during its own init), re-applies the Stage-P
+# policy, then kicks/retrains; failed cycles retry every
+# GEN2_APPLY_RETRY_MS inside GEN2_APPLY_TIMEOUT_MS. All bounded (worst
+# case below), so oneshot stays correct. Set Environment=GEN2_WAIT_DRIVER=0
+# to apply immediately after udev-settle instead (bench-style single pass).
+ExecStart=/usr/local/bin/gen2-kick --wait-driver
+Environment=GEN2_WAIT_DRIVER=1
+# 0 = done/noop/fail-closed-skip; 1 = Stage-P unrecoverable, retrain
+# failed at every attempted generation, or nvidia never bound (visible
+# as a failed unit); 2 = environment error. Bounded budgets: 60 s bind
+# wait + 30 s apply delay + 60 s apply window + inner poll budgets.
+TimeoutStartSec=210
+Nice=0
+
+[Install]
+WantedBy=multi-user.target
