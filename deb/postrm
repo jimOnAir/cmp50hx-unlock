@@ -158,7 +158,11 @@ for kernel in /lib/modules/*/; do
                 mkdir -p "${orphan_backup}"
                 log "orphan NVIDIA module files found (no dpkg owner):"
             fi
-            mv -f "${f}" "${orphan_backup}/" && log "  moved ${f}"
+            # per-kernel subdirs: the same module name exists in updates/dkms
+            # of several kernels at once (observed on llm2), a flat backup
+            # dir would silently overwrite all but the last sweep
+            mkdir -p "${orphan_backup}/${kernel}"
+            mv -f "${f}" "${orphan_backup}/${kernel}/" && log "  moved ${f}"
         done
     done
     command -v depmod >/dev/null 2>&1 && run_cmd depmod -a "${kernel}"

@@ -26,7 +26,8 @@ Vagrant.configure("2") do |config|
   config.vm.synced_folder ".", "/vagrant", disabled: true
   deb = Dir["#{__dir__}/../../cmp50hx-unlock_*_amd64.deb"].sort.last
   abort "no cmp50hx-unlock_*_amd64.deb at repo root (build one with build-deb.sh)" unless deb
-  config.vm.provision "file", source: deb, destination: "/home/vagrant/#{File.basename(deb)}"
+  config.vm.provision "file", source: deb, destination: "/home/vagrant/to-install.deb"
+  puts "provisioning #{box} with #{File.basename(deb)}"
   config.vm.provision "file", source: "#{__dir__}/removal-test.sh", destination: "/home/vagrant/removal-test.sh"
   config.vm.provision "shell", path: "#{__dir__}/removal-test.sh"
 end
