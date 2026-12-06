@@ -14,7 +14,12 @@ Published 2026-09-27, same author as part 3 (1082724). Content:
   nothing). Cross-socket pairs limited by Xeon interconnect (NODE).
 - After his Gen2 unlock (his own ladder impl, 20–30 min for 5 cards, 1–26
   re-init cycles/card — rejoin16-shape): **both cards 5.0 GT/s x16, P2P 6.70
-  GB/s symmetric** — clean physical-layer validation.
+  GB/s symmetric** — bandwidth-verified ONLY. Demoted from "clean
+  validation" (upstream cross-audit 2026-12-06): satspace content-invalidated
+  a GA100 mailbox-P2P false positive at the *identical* 6.69-6.70 GB/s
+  (`satspace.../README.md:139-142` — peer VRAM not actually written); this
+  figure carries no peer-VRAM content check and must not be cited as proof.
+  Our ticket-09 acceptance adopts a content gate for exactly this class.
 - His Gen2 remains the 220 nF lane-cap x16 story from part 3 (x4 otherwise);
   our llm2 counter-example stands (his ladder = rejoin16 shape; our 0/49 on
   the run-#2 mask step is the documented failure delta).
@@ -38,7 +43,15 @@ Key audit vs our tree: `ForceP2P` (nvrm_registry.h:1082, kernel_bif consumer),
 consumer osapi.c:5959), `RMPcieP2PType` (present in header),
 `DmaRemapPeerMmio` (kernel-open/nv-reg.h). **`CLForceP2P` and
 `RMDisableFeatureDisablement` have NO consumer in the open 610.43.03 tree** —
-inert no-ops on Linux or artifacts of private patches; harmless to include.
+inert within the OPEN modules only; the closed GSP-RM consumes it —
+nvdriver documents `RMDynBar1P2PEnable=1 + RMDisableFeatureDisablement=1`
+as GSP-RM registry pairs for dynamic BAR1 P2P
+(`kernel-open/nvidia/gpu_owner.c:449`), and the clock-gating validator
+maps further consumers (`_nv030843rm`, per
+`reports/gpu-clock-gating-providers-validation.json:15`; `_nv058012rm`
+belongs to the 50-entry P2P-caps table, verdict:21 — an earlier draft of
+this line had that attribution swapped). Open-tree grep is not proof of
+inertness.
 
 Relevance: llm2's P2P goal (ticket folder is `90hx-gen2-p2p`) now has a
 published, card-matched recipe whose remaining dependencies are (a) patched
@@ -174,7 +187,9 @@ at Gen1); W-b/W-c are cheap discriminators riding existing windows; #5a
      (0x823800+0x88fe8), not the proven set.
   4. Full GA102 Gen2 register map now on file: **CYA_0 0x8c2c0 bit2 =
      DIS_G2** (CPU-writable post-open), LINK_CONFIG_0 0x8c040 MAX_RATE
-     (0x2<<18), PL_LINK_RATE 0x8c1c0=0x240036, LTSSM override 0x8872c=6,
+     (0x2<<18), PL_LINK_RATE 0x8c1c0=0x240036 (GA100-line whole-word constant
+     = seed|0x40000 under [18:17]; our canonical form is the field RMW
+     ←0x00040000@mask 0x00060000), LTSSM override 0x8872c=6,
      OPT_MAGIC 0x820520, VSEC_DEVICE 0x8860c bit0 (booter-written),
      PRIV_MISC_1 0x8841c bits(11|13)~(12|14), XVE_OVR@0x8872c.
   5. **§3 correction re: registry landmine**: our Aug-2026 finding

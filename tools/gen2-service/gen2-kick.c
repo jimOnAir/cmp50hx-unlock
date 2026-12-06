@@ -16,10 +16,14 @@
  * here), and the PL_LINK_RATE word is Turing-encoded, not the GA100
  * whole-word value (see the row's note in the module).
  *
- * REPAIR MODE (default in full mode; Zagitta/gpu-unlock PR #378, live on
- * open 620.73.04, established that GSP-RM re-programs the PCIe link back
- * to Gen1 during its own init, so pre-OS Stage-P writes need a post-bind
- * re-apply pass): after driver bind we no longer fail-closed on a policy
+ * REPAIR MODE (default in full mode; re-apply DOCTRINE from Zagitta/gpu-
+ * unlock issue #377 + PR #378 — third-party head PipelineDude/gpu-unlock
+ * @a3777e7, cloned+pinned (see docs/cmp90hx/upstream/CLONES.md; GA102-
+ * dialect, UNMERGED upstream 2026-12-06; doctrine re-verified word-by-
+ * word on our TU102 at llm2 run #10): GSP-RM re-programs the PCIe link
+ * back to Gen1 during its own init, so pre-OS Stage-P writes need a
+ * post-bind re-apply pass: after driver bind we no longer fail-closed
+ * on a policy
  * mismatch — we RE-WRITE the mismatched words via BAR0 using the exact
  * set/clr/mask/expect of the canonical Stage-P table in
  * common/gen2_policy.h (shared with EFI Stage-P and native; tied to
@@ -34,7 +38,15 @@
  *
  * TARGET + STEP-DOWN (lesj0610/cmpunlocker PR #6 pattern — read
  * capability, attempt high, step down on no-training, confirm via LNKSTA
- * CLS only): --target-gen N (default 2, allows 3). The effective start
+ * CLS only). Divergences recorded (upstream cross-audit 2026-12-06,
+ * pcie-gen2-probe-retrain.patch:58-126): theirs floors at Gen1 (we
+ * floor Gen2 — stricter exit posture), rewrites BAR0 0x8c040 per attempt
+ * (we are config-only between attempts), kicks UNCONDITIONALLY with
+ * value 0xA (we kick 6 conditional on LNKCAP.SLS), clamps start via GPU-
+ * side fuse/CAP only (we min() the bridge LNKCAP too), 2 s per-gen
+ * timeout (ours 3 s); PR #6's own test plan says "not flashed/loaded on
+ * real hardware". Our variant is the hardened one; the PATTERN is theirs.
+ * : --target-gen N (default 2, allows 3). The effective start
  * target is min(requested, GPU LNKCAP.SLS, upstream LNKCAP.SLS), floored
  * at Gen2 (the card's fuse story says LNKCAP lies about Gen1 ceilings,
  * verdict doc; --allow-gen1 lowers the floor). On retrain timeout we
@@ -42,13 +54,18 @@
  * attempt confirmed by LNKSTA, never writing anything except LNKCTL2/RL
  * between attempts.
  *
- * POST-BIND TIMING (porting Zagitta semantics, PR #377/#378): --wait-
+ * POST-BIND TIMING (bind-wait readiness + the 30 s delay ported from
+ * Zagitta issue #377/PR #378; the failed-apply retry loop is OURS): --wait-
  * driver polls the sysfs driver symlink on the target device until it
  * names `nvidia`, then sleeps GEN2_APPLY_DELAY_MS (default 30000, the
  * Zagitta gen2_delay_ms) before applying; a failed apply cycle is
  * retried every GEN2_APPLY_RETRY_MS (default 5000) up to
- * GEN2_APPLY_TIMEOUT_MS (default 60000) — all bounded, so the unit
- * stays Type=oneshot doing the wait internally. The wait is armed by
+ * GEN2_APPLY_TIMEOUT_MS (default 60000) — retry semantics OURS: their late
+ * work (pinned clone kernel/gpu_unlock/gen2.c) requeues only the
+ * bind-wait (30 x 2000 ms = 60 s) and a
+ * failed apply there is terminal; we retry failed APPLY cycles inside a
+ * reused 60 s bound. All bounded, so the unit stays Type=oneshot doing
+ * the wait internally. The wait is armed by
  * --wait-driver (carried by the shipped unit = service mode; the unit
  * also sets Environment=GEN2_WAIT_DRIVER=1) and OFF for manual bench
  * runs; GEN2_WAIT_DRIVER=0 turns it off even in service mode.
@@ -149,8 +166,9 @@
 #define GATE_REOPEN_SETTLE_MS 200 /* settle before trusting the reopen read */
 #define ADOPT_TIMEOUT_MS 1000
 #define RETRAIN_TIMEOUT_MS 3000
-/* Post-bind timing (service mode): Zagitta gen2_delay_ms=30000; apply
- * retries every 5 s up to 60 s; nvidia-bind wait itself also bounded. */
+/* Post-bind timing (service mode): 30000 is Zagitta gen2_delay_ms
+ * (their number); the 5 s failed-APPLY retry is OURS — their 2 s x 30
+ * window covers only the bind-wait requeue. Bind wait also bounded. */
 #define WAIT_BIND_TIMEOUT_MS 60000
 #define APPLY_DELAY_MS 30000
 #define APPLY_RETRY_MS 5000
@@ -176,8 +194,9 @@
  * of being spelled at fifteen call sites. The columns are the three
  * questions every outcome must answer: what does the process return
  * (exit), does the service-mode apply cycle re-run the ladder after this
- * (retryable — the systemd Restart= policy in D3 maps directly onto this
- * column), and what does the state mean (renders via --dump-states into
+ * (retryable — INPUT to the open D3 packaging decision; the shipped unit
+ * carries no Restart= and all retry lives in-binary here), and what
+ * does the state mean (renders via --dump-states into
  * the runbook, so the ladder in the header comment can never rot away
  * from the code). Non-terminal progress stays event= lines; every path
  * ends in exactly one result= from this table.
@@ -572,7 +591,18 @@ static int stagep_verify(const struct pci_device *pd, const void *bar0,
 /*
  * Repair pass (Zagitta #378: GSP-RM reverts the link programming during
  * its own init, so the in-OS finisher re-applies instead of only
- * verifying). For every Stage-P word that mismatched (gate excluded —
+ * verifying). HAZARD ON RECORD (90HX cross-audit 2026-12-06): jdowning's
+ * GA102 baseline text (preserved in NatsumeAi patch 0017:70-75) warns
+ * that userspace pokes of LINK_CONFIG_0 outside the driver's window
+ * INTERMITTENTLY WEDGE THE XVE block — this function does exactly such
+ * pokes, from userspace, post-bind. Mitigations already in place: one
+ * bounded apply window (no unbounded loop), gate-verified writes, wedge
+ * detector on every pass (MMIO_UNCLAIMED -> bar0_unclaimed). Run #10 was
+ * green with 0 Xid on one board; wedge-detection hardening is a D3 gate
+ * item (verdict follow-ups). Upstream's own answer is in-kernel once at
+ * nv_start_device, no lifetime rewrite loop - a documented divergence.
+ *
+ * For every Stage-P word that mismatched (gate excluded —
  * gate_open_check owns that one) write it back through BAR0 with the
  * canonical derivation GEN2_VALUE (common/gen2_policy.h: ABS `set`,
  * RMW clear-then-set — the overlap rule that ran #9/#10 as live bugs
@@ -656,9 +686,13 @@ static int gate_open_check(const struct pci_device *gpu, void *bar0,
 	}
 
 	/*
-	 * Repair mode: a closed gate after bind is soft state per
-	 * Zagitta #378 (GSP re-programs during init), so attempt ONE
-	 * re-open: a direct host write of 0xffffffff to the gate word
+	 * Repair mode: reading a closed gate after bind as SOFT state
+	 * (GSP re-programs during init) is motivated by Zagitta #378's
+	 * re-apply model, but the single host-write RE-OPEN is OUR design:
+	 * upstream never writes 0x8e1b0 and treats a late-work skip/fail as
+	 * terminal. Silicon-verified on llm2 run #10 (gate_reopen ->
+	 * state=open reopened=1). Attempt ONE re-open: a direct host write of
+	 * 0xffffffff to the gate word
 	 * itself (NOT 0x8e110 — that host-write path belongs to the
 	 * payload and is rejected while closed). Rejection is legitimate
 	 * (fused, or GSP holds it); settle and read back rather than
@@ -862,8 +896,12 @@ static ks_state_t full_mode(struct pci_device *gpu, struct pci_device *up,
 			if (set_tls(gpu, "gpu", gen) || set_tls(up, "bridge", gen))
 				goto bar0_out;
 
-			/* Retrain Link on the upstream bridge (patch 04:
-			 * same place). */
+			/* Retrain Link on the upstream bridge. Patch-04 (and
+			 * rjohny55's code — their README prose is stale)
+			 * write RL on GPU first, then bridge, endpoint-first
+			 * rationale; we drive the BRIDGE only and have
+			 * live-passed (X79/lesj0610 lineage). ASPM: preserved
+			 * by RMW, per patch-04's L1 lesson. */
 			if (cfg_r16(up, up->exp + PCI_EXP_LNKCTL, &ctl))
 				goto bar0_out;
 			if (cfg_w16(up, up->exp + PCI_EXP_LNKCTL,

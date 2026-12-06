@@ -77,6 +77,7 @@ outcome. (Bash-greppable: one URL per bullet.)
   private NVIDIA extension images can be beyond it"). Reflected:
   `docs/cmp90hx/upstream/zagitta-gpu-unlock/README.md`, findings.md,
   alt-paths-scope.md #5.
+- https://github.com/PipelineDude/gpu-unlock @ `a3777e7` (branch cmp90hx-gen2, head of Zagitta PR #378; third-party, open 2026-12-06) — the gen2.c/recipes we cross-read (in-kernel delayed_work, NOT a systemd service; no `0x8e1b0` writes; `gen2_delay_ms=30000`; PM-notifier resume re-apply). Cloned: `work/upstream/PipelineDude-gpu-unlock` @ `a3777e7` (branch cmp90hx-gen2, depth 2) — verified in-tree: `kernel/gpu_unlock/gen2.c` (delayed_work ×6, `gen2_delay_ms=30000`), zero `0x8e1b0` writes, PM-notifier path in main.c. Pinned Zagitta clone `7eb51bc` is depth-1 with zero gen2 code.
 - https://github.com/Zagitta/gpu-unlock — HEAD `7eb51bccae0a0b7e599e084d971170e9a1e82d0c`,
   GPL-2.0, 13.6k★. Pre-driver initramfs V67 executor; **new primary path #5**
   (port to 90HX Gen2 write table). 6-write GA102 frames (`recipes.c:5-53`),
@@ -424,7 +425,15 @@ binary), dartraiden (already pinned). Revisit if they acquire mechanism.
   "cmpunlocker 2d10f891" cited by Zagitta AND jdowning's research notes**:
   the root CMP unlocker (170HX/GA100, Tom's Hardware/wccftech/LTT-featured),
   contains `driver/patches/sec2-postbl-plm-ss-cfg.patch` with the original
-  `plmTable` from which our whole 90HX lineage descends.
+  `plmTable` from which our whole 90HX lineage descends. **Dialect
+  discipline (claim-90hx cross-audit 2026-12-06):** descends in MASK
+  ADDRESSES only — this cluster's executable grammar is GA100-only
+  (single-write put-lists, fill `0x4a7`, slots `0xf754/0xf76c`), and
+  Rhonstin ran exactly that payload on GA102 with result
+  `status=0xffff — ROP shellcode offsets are GA100-specific`
+  (`Rhonstin…/STATUS.md:69-70,83-92`). Cite these trees for addresses and
+  the 170HX Gen2 datum; NEVER for GA102 word/frame choices — M4 word
+  provenance is Zagitta/physicsdolphin/jdowning/ours only.
 - https://github.com/lixiangwuxian/170hx_tips — HEAD `0d30567` (2026-10-20).
   `Gen3_unlock_en.md` = complete CMP **Gen3 x16** enablement guide (GA100,
   driver 615.71.09): probe-stage software-fuse-override code

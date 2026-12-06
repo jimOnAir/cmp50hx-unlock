@@ -104,8 +104,15 @@ tuples vs hand-encoded ROP gadgets" is **both, at two layers**:
 > upstream notes — is wrong for this blob: `0xF948` is the chain guard
 > (`0x00000CBD`) and `0xF960` a continuation gadget; RomanKern's
 > `docs/PCIE-GEN3.md` (verified 2026-11-14) calls it out verbatim
+> (and independently rjohny55's pinned table — earlier snapshot,
+> 2026-11-11, `docs/UPSTREAM_README.md:112-113` — already documents
+> `0xF988=0x88888888 / 0xF9A4=0x00409664` with `0x00000CBD` fill, so the
+> pair predates the correction citation; both credited)
 > ("patching them corrupts the chain instead of writing a register").
-> Byte-check of `blobs/v67_payload.bin` agrees (0xF948=0x00000CBD).
+> Byte-check of `blobs/v67_payload.bin` agrees (0xF948=0x00000CBD; the
+> fill literal itself is documented in RomanKern
+> `docs/UPSTREAM-README.md:408`, "the new buffer is first filled with
+> 0x00000CBD" — both slots verified byte-wise, 0xF960 included).
 > The real frame pairs (0x18-byte frames, cf. `claim-90hx/recipes.c`
 > `tu102_slots`): write#1 `0xF95C/0xF974` (FEAT aperture 0x00409650) and
 > write#2 `0xF988/0xF9A4` (SS0 0x00409664). Stage-P now retargets the
@@ -131,9 +138,16 @@ parameterized slot. The payload is not regenerated.
 > own selftest — booter launch #1 lands its frames and leaves the FEAT
 > window readable (`RESULT SS0=0x88888888`), launch #2+ writes nothing and
 > the aperture reads poison `0xbadf5040` (NVIDIA badf-family; the pivot
-> terminal deliberately RELOCKS PLM — physicsdolphin `falcgen-manual` notes
-> the relock writes factory `0xffffff8f`). Upstream ran its frame-retarget
-> experiments as **one chain launch per boot** ("Five one-shot boots") —
+> terminal deliberately RELOCKS PLM — physicsdolphin grammar: the golden
+> pivot chain carries a RELOCK content write to factory `0xffffff8f` —
+> a user-fillable slot in the shipped grammar, not a terminal gadget;
+> parameterized payloads (`--writes`, ours) spell no relock unless told,
+> which upstream blesses (NOCLOSE: "deliberately NO FEAT relock tail").
+> Upstream ran its frame-retarget experiments as **one chain launch per
+> boot** (falcgen-manual:13 "one ignition = the whole chain, no
+> boot-looping"; B7-noflr-CLOSED.txt:3 "Six boots ... five synthesized
+> handoff states" — the earlier 'Five one-shot boots' paraphrase has no
+> literal upstream source) —
 > same conclusion. Bench fix: `--gate pivot` single-launch payload (below).
 > `u40x_stage_p_gen2` verifies (pivot mode) or re-fires (stock, legacy).
 
@@ -156,7 +170,8 @@ falcgen synth --family tu102 --gate pivot \
 #    value had the (rd|set)&~clr overlap bug)
 # v8 sha b1e2e2a27c74ca65992454e13a8fe032a4d195c3a405d0c0dc90cfe1e9ab0266
 #   (word8 -> 0x00140036; WPR2 kill tail 0x1fa828=0,0x1fa824=0x1ffffe00
-#    mirroring physicsdolphin ss-chain terminal)
+#    = the NOCLOSE/six slot-native WPR2 pair (ss terminal clears HI only;
+#    LO restores the cold default — gen2_policy.h GEN2_WPR2_KILL_LO)
 ```
 NB the proven v8 blob was hand-resolved: its CYA word `0x8c2c0=0x068731b1`
 cleared bit1 in addition to policy bit2 (DIS_G2), while every recorded
@@ -174,10 +189,14 @@ selects it at boot.
   marker boot. Bounded, sequential, each one self-logged with
   `[+NNNNms]` stamps (the file's per-line log choke point).
 - **Reference (physicsdolphin, pinned `work/upstream/…` @091975d):**
-  their falcgen TU102 grammar packs one write per **0x2C-byte unit**
-  into a single signature's chain window, with **depth 328 as the
-  hardware bound** (geometry capacity 328 = `0xF910` window lower
-  bound; "20 系单包至 328 写"; 8-writes-`≪`-328 per the verdict doc,
+  their falcgen TU102 grammar packs one write per **0x30-byte pitch**
+  into a single signature's chain window (the 0x2C figure was the
+  superseded attempt5 research model, `pivot-research.md:105`, where
+  capacity was still estimated ~360; shipped `synth.rs` PIVOT_UNIT_
+  TEMPLATE + manual:438 spell 0x30), with **depth 328 as the GEOMETRIC
+  bound** — upstream: "silicon has no write-count wall" (geometry
+  capacity 328 = `0xF910` window lower
+  bound; "20 系单包至 328 写"; our 11 writes `≪` 328,
   FIELD-PROVEN 2..=328 via CMP50 stockflow attempt5/9/10/14 —
   `docs/falcgen-manual.md:13,388,439`). Their GA102/TU102
   six-write frames: 0x18 bytes each (`claim-90hx/recipes.c` — the
@@ -190,9 +209,14 @@ selects it at boot.
   fleet-booted image). Swapping in a regenerated/`falcgen synth`
   payload is the path to ONE-launch Stage-P, and is a separate,
   blob-gated decision (attestation manifest re-pin + boot proof), not
-  a code question. With 0x2C units, 8 writes would consume 8×0x2C =
-  0x160 bytes of the 328-deep window — trivially inside the bound;
-  the blocker is blob provenance, not capacity.
+  a code question. With the shipped 0x30 pitch, our 11 writes span the
+  10 stock slots + 1 extension pitch — trivially inside the 328-write
+  bound; the blocker is blob provenance, not capacity. Caveat: crossing
+  the >10-write pitch-splice seam is exactly where upstream's own
+  replay-interp model is weakest — gate D1 with a `falcgen sim` trace +
+  commit the manifest sidecar (pinned v0.3.0 also silently zeroes any
+  value wider than u32 — `stagep writes` output is u32 by construction;
+  never hand-edit the string).
 
 ## 4. Gate + marker protocol (exact)
 
@@ -237,16 +261,31 @@ only verdict"; this build ships no hardware claim):
 
 1. **Slot write lands outside the FEAT block** for `0x8841c`,
    `0x88610`, `0x8c040/1c0/2c0`, `0x8e110/120/1b0`. The upstream
-   GA100 bendy2 chain was found FEAT-aperture-constrained
-   (`0x823800 + low byte`); our blob's hardcoded frames carry full
+   GA102 (220d) bendy2-lineage payload was found BLOCK-constrained to
+   the FEAT_OVR block by WildFlash — `WildFlash1st-cmp90hx-unlock/
+   STATUS.md:308-312` (2026-08-15): registers addressed as
+   `0x823800 + (low byte of the 0xf960 operand)` (attribution fixed
+   2026-12-06: not GA100, not bendy2's own finding — the bendy2 repo
+   carries no aperture result; bendy2's documented caution is project
+   scope, `UPSTREAM_GEN2.md:7-10`); our blob's hardcoded frames carry full
    BAR0 addresses (`0x00409650`), which argues full addressing, but
    the per-register readback at M1 is the proof.
 2. **Bare re-fire through the DIRECT loader** after a successful main
    run (WPR2 up, SEC2 halted): ticket 15 re-fires direct only
-   after FLR + FWSEC re-ignite; the driver precedent (jdowning's
-   26× per-boot re-launch, full SEC2 reset per launch, FWSEC kept
-   primed) supports it; nobody in this repo has field-run direct
-   re-fire bare — the per-write `st=`/`halt=` log rows are the answer.
+   after FLR + FWSEC re-ignite. Precedent, restated against the pinned
+   jdowning clone (2026-12-06 — no "26×" exists there): his GA102 flow
+   re-fires ONCE per FLR-separated module load (34 driver-reload cycles
+   opening 34 mask registers — bench/90HX-GEN2-RESEARCH-NOTES.md:69,116;
+   `kflcnReset_HAL(SEC2)` each launch), and his own measurement IS our
+   wall: "later re-executions never fire"
+   (90hx/0016-6104303-cmp90hx-stockflow-rejoin16-pcie-jtag-plm.patch:
+   159-161 — NOT the same-named driver/patches/pcie-gen2.patch). Bare
+   in-load re-launch exists only in his GA100-only sec2-postbl PLM loop
+   (11 entries, sec2-postbl-plm-ss-cfg.patch:87; the 23+2-entry xp3g
+   refill table lives in the generic pcie-gen2.patch) — different
+   dialect, different payload. Nobody field-ran direct
+   re-fire bare on TU102 until runs #7/#8 did, and the `st=`/`halt=`
+   rows + run #8's 4/4 `0xbadf5040` answered it: dead.
 3. **Survival across the stock GSP boot** — the actual M1 question;
    read all 8 post-boot (gpu-peek-class + `lspci -vv`) per the matrix.
 4. **Gate-ON timing** (8 launches' real cost vs the §3 estimate).

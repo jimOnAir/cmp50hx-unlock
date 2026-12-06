@@ -12,7 +12,7 @@ below, with the mechanism, the proven ceiling, and the evidence.
 |---|---|---|---|---|---|
 | CMP 50HX (TU102, `10de:1e09`) | Gen2 | **✓ shipped** | XP3G PLM open + Gen2 policy writes + endpoint/bridge retrain, all kernel-side, OS-only | Gen2 at board-wired ×4 | patches `01`/`04`; README link section; 2026-08-12 capture (below) |
 | CMP 50HX | Gen3 | **✗ as per guide / ? open research** | Guide's `OPT_GEN23`/`OPT_GEN3` regs proven **unmapped on TU102**; XP3G block PLM-locked pre-patch. Leads: stock-GSP `RMPcieLinkSpeed` policy branches; pre-OS barred (issue #25) | even unlocked, ~3.4 GB/s (×4 wiring) | `experiments/cmp50-pcie-gen2/runs/20260812T1317Z-170hx-regset/capture.txt`; IDA pass (`RMPcieLinkSpeed` @ `0x4cb25b8`, see `docs/CMP50HX.md`); README §pre-OS |
-| CMP 90HX (GA102, `10de:220d`) | Gen2 | **✓ proven upstream** (port = tickets 03–04) | Cap is PLM-protected registers, **not** a hard PHY fuse: 34 mask opens via one-privileged-write-per-load (V67 chain), then kernel-context speed path + bridge retrain | Gen2 (`LnkSta 5GT/s` live) | jdowning100/cmpunlocker rejoin16 + research notes; cold-boot validated 2026-08-16 |
+| CMP 90HX (GA102, `10de:220d`) | Gen2 | **✓ proven upstream** (port = tickets 03–04) | Cap is PLM-protected registers, **not** a hard PHY fuse: PLM-mask opens via one-privileged-write-per-load (V67 chain), then kernel-context speed path + bridge retrain — '34' is jdowning's SUPERSET route; pinned pwner production Gen2 opens only 0x823800 + 0x88fe8 (cmp90hxpwner.sh:1676-1677), and our T09 recipe follows the minimal set (claim-90hx/recipes.c:219-231) | Gen2 (`LnkSta 5GT/s` live) | jdowning100/cmpunlocker rejoin16 + research notes; cold-boot validated 2026-08-16 |
 | CMP 90HX | Gen3 | **✗ no demonstrated path** | `OPT_GEN23` (`0x82057c`) and `VSEC_DEVICE` (`0x8860c`) do not take writes **even via the exploit chain** (fuse-shadowed); no alternative demonstrated | Gen2 is the ceiling | rejoin16 notes §Hazards |
 
 ## Why the 170HX guide does not port
@@ -33,9 +33,13 @@ lost during a Gen3 transition.
   fuse-shadowed: the rejoin16 work established they "do not take writes even
   via the chain" — so not even our privileged-write route can use them.
   bendy2's warning (in the V67 exploit lineage, bendy2/cmp90hx) against
-  copying GA100 Gen2 sequences to `220d` was correct — the register map
-  differs — but it was never an impossibility proof for a *native* path; see
-  the 90HX Gen2 verdict.
+  copying Gen2 sequences to the 220d port was correct; the stated reason
+  is PROJECT SCOPE ("supports only 580.159.03 and only compute-selector
+  writes", UPSTREAM_GEN2.md:7-10) — "the register map differs" is our
+  gloss, not theirs (audit 2026-12-06); the aperture constraint that does
+  exist is WildFlash's GA102 finding (STATUS.md:308-312). Either way it
+  was never an impossibility proof for a *native* path; see the 90HX Gen2
+  verdict.
 
 ### 170HX disable-path deep dive (2026-10-30, first-party GA102 reads)
 
@@ -94,8 +98,12 @@ GA102's V67 chain (already used by the compute unlock we vendor) yields
 **one** crafted Booter write per FLR-separated module load; opening the 34
 privilege masks therefore costs 34 reload cycles (~7–8 min), after which the
 patched module writes the Gen2 speed path from kernel context at two fixed
-points and toggles the bridge retrain. Masks re-latch on every **cold** boot;
-warm reboots preserve XVE/XP3G/FEAT (OPTB re-locks; Gen2 trains without it).
+points and toggles the bridge retrain. Masks re-latch on every **cold** boot
+(multi-source: pwner, NatsumeAi README:74/82, our success-recipe:372);
+warm reboots preserve XVE/XP3G/FEAT (OPTB re-locks; Gen2 trains without it)
+— SINGLE-SOURCE: only jdowning `rejoin16-apply-all.sh:101-121`, via a
+3-address probe; iatethelogs/Qi/NatsumeAi silent on warm-reboot plane law
+— treat as inference and gate the claim module's warm path on readback.
 Field refinements and hazards are recorded in iatethelogs/cmp90hx_pwner
 (re-lock `SS0`/`SS1` before unload; `0xffffffff` BAR0 = wedge, stop; Debian 13
 `readback=none` loop, issue #7; multi-socket XVE-PLM open failures, issue #2).
@@ -104,6 +112,20 @@ boot service, time-reduction research incl. three alternate unlock
 architectures).
 
 ## Open contradiction — 90HX lane width (settled by ticket 01 probe)
+
+**RESOLVED as fleet VARIANCE (cross-audit 2026-12-06, same-day
+correction):** an earlier pass of this audit retired the x4 as "uncaptured
+prose" citing jdowning's LNK_CAP mirror `0x00088084 = 0x00453d01`
+(width nibble [9:4] = 0x10) — but that mirror is the **maximum** capability,
+not the negotiated width; jdowning's own throughput table measures
+**Gen2 x4 at 1.7 GB/s** (`bench/BENCHMARKS-90HX.md:25-29`), so his x4 was
+real on his rig, and NatsumeAi documents exactly the split (slot x16 →
+BIOS x8 → card trained **x4**; "Some 90HX already train x16", README:95,
+113-114). Correct model: lane WIDTH negotiates per card/BIOS/slot (not
+fuse-locked — cap is x16 and writable), independently of GEN; our M1
+LNKSTA x16 is a board-class fact, not fleet-wide. Qi's width-RELATIVE
+validation (vs pre-unlock baseline, NativeWorkflow.cs:148-154) is the
+pattern for fleet tooling. Original question kept below for lineage.
 
 - jdowning100's research notes: ships fused to "Gen 1 (2.5 GT/s) **x4**".
 - Our vendored rejoin15 README (line "the link stays Gen1 **x16**"): a
@@ -150,7 +172,7 @@ answer is to be recorded on that ticket.
 | `0x820250`, `0x820580`, `0x820040` (170HX probe/OPT) | 50HX/TU102 | unmapped (read as unclaimed) | our capture `20260812T1317Z-170hx-regset` |
 | `DISABLE_SW_OVERRIDE 0x820084` (+ whole 170HX fuse-override class) | 90HX/GA102 | bit0 **burned** (=1); STATUS_OPT consumes fused OPT not `_CP` — guide's own guard refuses; not portable | llm2 live read 2026-10-30 (gen-feasibility.md deep dive) |
 | GA100 post-GSP PHY set `0x8841c/0x880a8/0x88610/0x8872c/0x8c040/0x8c1c0/0x8c2c0/0x8b8c0` | 90HX/GA102 | maps + reads GA100-consistent, but XVE block PLM-armed (`0x88fe8=0xffffffcf`): CPU-write privilege = same V67 run-#2 wall | llm2 live read 2026-10-30 |
-| `RmForceEnableGen2`/`RMPcieLinkSpeed` via `NVreg_RegistryDwords` | 90HX/GA102 | breaks GSP boot **on the stockflow carrier** (mailbox1=0x6); nuance 2026-10-31: jdowning's `install.sh:229` ships the same keys with his own patched tree — untested there | findings 2026-08 (commit 55277f2); `rm-levers-and-p2p.md` §7.5 |
+| `RmForceEnableGen2`/`RMPcieLinkSpeed` via `NVreg_RegistryDwords` | 90HX/GA102 | breaks GSP boot **on the stockflow carrier** (mailbox1=0x6); nuance 2026-10-31: jdowning's `install.sh:229` ships the same keys with his own patched tree — untested there | findings 2026-08 (commit 55277f2); `rm-levers-and-p2p.md` §2 + §7-consequence-5 (was mis-cited §7.5); cross-audit 2026-12-06: rjohny55 ships both keys live with their patch-01 carrier on 4×50HX @610.43.03 (`config/cmp50-gen2.conf:1`) — breakage is carrier/version-scoped (stock 615/610.57 geometry), not intrinsic |
 | `OPT_GEN23 0x82057c`, `VSEC_DEVICE 0x8860c` | 90HX/GA102 | writes ignored even via V67 chain (fuse-shadow) | rejoin16 notes §Hazards |
 | GA100 PJTAG PLM `0xc840`/`0xc848` | 90HX/GA102 | region returns `0xbadf1xxx` — unmapped | rejoin16 notes §Open questions |
 | pre-OS retrain (any card) | both | host hang (X99/X299); retired | issue #25, README |

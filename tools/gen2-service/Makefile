@@ -8,7 +8,7 @@ WARN := -Wall -Wextra -Werror -std=gnu11
 
 all: gen2-kick
 
-gen2-kick: gen2-kick.c
+gen2-kick: gen2-kick.c ../../common/gen2_policy.h ../../common/cmp50hx_regs.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ $<
 
 # Fully offline: fake sysfs tree, no GPU, no root, no network.

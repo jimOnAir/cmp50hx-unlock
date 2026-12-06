@@ -43,6 +43,15 @@ static const struct gu_payload_word ga102_words[] = {
 	{ 0xf9f0, 0x00000d52 },	/* cleanup: final pass */
 	{ 0xf9f4, 0x000081ee },	/* HS clean exit */
 };
+/* POLYSEMY WARNING (90HX cross-audit 2026-12-06 — the GA102 twin of our
+ * TU102 0xf948 guard trap, STAGE-P-NOTES §2): in the UPSTREAM single-write
+ * GA102 chain (NatsumeAi patch 0017:832-842; jdowning rejoin16) 0xf948 is
+ * the VALUE and 0xf960 the ADDR (entry via 0x1101 + 0x1fce shuffle). In
+ * OUR grammar (entry at 0x1110 into reg_write_indirect) 0xf948 is the
+ * ADDRESS half of frame 1 (0xf944 = value), and on the TU102 v67 blob
+ * 0xf948 is a 0x00000CBD guard. Three roles, same word — never cross-
+ * apply slot offsets between grammars without re-deriving the entry path.
+ */
 static const struct gu_payload_slot ga102_slots[] = {
 	{ 0xf944, 0xf948 },
 	{ 0xf95c, 0xf960 },
@@ -238,7 +247,9 @@ static const struct gu_reg_write ga10x_cmp90hx_plm[] = {
  * generation caps (0x8e1b0-0x8e1f0), OPTB = option-block masks
  * (0x8200d0-0x8200f4), then the speed-select aperture pair 0x823800 and
  * 0x823b04. OPTB re-locks on warm reboot upstream and Gen2 was measured
- * working with it locked, so its readback is advisory: optional.
+ * working with it locked, so its readback is advisory: optional. (Law
+ * is SINGLE-SOURCE jdowning rejoin16-apply-all.sh:101-121 — 90HX
+ * cross-audit 2026-12-06; advisory status is exactly the right posture.)
  */
 static const struct gu_reg_write ga10x_cmp90hx_plm[] = {
 	{ GU_WPR_CFG_PLM_OFFSET, 	0xfffff0ff },

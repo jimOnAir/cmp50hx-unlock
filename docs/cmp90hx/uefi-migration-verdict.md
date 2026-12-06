@@ -17,7 +17,7 @@ sets the execution plan. Evidence sources: `README.md:125-190`,
 | FP32/INT8 issue-rate (XP3G/FECS rate regs) | patch `01-stockflow` (driver) | **movable, one decisive unknown**: do pre-GSP writes survive GSP boot (devinit re-apply)? physicsdolphin: capability "can/can't survive GSP boot" is board+bit dependent (PL_LINK_RATE bit20, X79 evidence). → Matrix M1 |
 | PCIe Gen2 (register policy + kick + TLS + retrain) | patch `04-pcie-gen2` | **movable for the state writes; retrain stays split** (see §Gen2 architecture — our own record: pre-OS retrain never trained on ANY host: X79 bridge TLS read-only, AGESA relinks serving root port; X99/X299 hang = issue #25) |
 | ReBAR | patch `03`/`05` | **movable** — physicsdolphin shipped pre-OS ReBAR (0x88610 advertise + 0x88bc0 select, NV_30_DXE template, claim+SBR window, budget rules, four-boundary safety domain); per-card ceiling probe mandatory (their 2 G instant-hang datum) |
-| 90HX compute + 34-mask Gen2 ladder | in-OS rejoin16 (~7–8 min/cold boot, 0/49 run-2 refusal on llm2) | **port task, single-execution design** — GA102 base-pivot (`falcgen --gate pivot`) delivers **2..=59 writes in ONE Booter execution, FIELD-PROVEN 59/59** (B6 witness `0x1480=0xc0de2019`); our full set 37–38 writes ≤ 59 with 21 spare. Supersedes this doc's earlier "depth-59 ≥ 34" phrasing AND `efi-gen2-port-plan.md`'s 6–7-execution architecture (which was hostage to the multi-prime laws O-4/O-6 — all collapse to one prime/one execution/one FLR; llm2 run-#2 wall never invoked). Full lane math, per-write list, FLR/restore rules, proven-vs-unproven delta: **`docs/cmp90hx/upstream/ga102-220d-payload-spec.md`** |
+| 90HX compute + 34-mask Gen2 ladder | in-OS rejoin16 (~7–8 min/cold boot — 34 is jdowning's SUPERSET pricing; pwner proves Gen2 with 2 masks, our T09 follows minimal; 0/49 run-2 refusal on llm2) | **port task, single-execution design** — GA102 base-pivot (`falcgen --gate pivot`) delivers **2..=59 writes in ONE Booter execution, FIELD-PROVEN 59/59** (B6 witness `0x1480=0xc0de2019`); our full set 37–38 writes ≤ 59 with 21 spare. Supersedes this doc's earlier "depth-59 ≥ 34" phrasing AND `efi-gen2-port-plan.md`'s 6–7-execution architecture (which was hostage to the multi-prime laws O-4/O-6 — all collapse to one prime/one execution/one FLR; llm2 run-#2 wall never invoked). Full lane math, per-write list, FLR/restore rules, proven-vs-unproven delta: **`docs/cmp90hx/upstream/ga102-220d-payload-spec.md`** |
 | P2P | patches `06`/`07` + libcuda predicate | **NOT a UEFI item** — runtime RM/libcuda policy. Alternative lever: stock-driver registry `RMDynBar1P2PEnable=1`+`RMDisableFeatureDisablement=1` (nvdriver `ga10x_gsp.rs:1578-1594` + their REA of `_nv058012rm` 50-entry table) → bench M3 |
 | RT-count / pstate / idle | `02`/`05`/userspace | out of scope for UEFI (VBIOS/policy domains); interim mode lists them as unaffected |
 
@@ -27,7 +27,8 @@ Three-stage split mirroring patch 04's own structure:
 
 - **Stage P (payload, pre-OS)** — inside the crafted Booter transaction,
   falcgen-`cmp50`-style two-gadget chain (their field-proven capacity:
-  per-write unit 0x2C bytes, depth bound 328 = hardware bound):
+  per-write pitch 0x30 bytes — 0x2C was the older attempt5 research
+  model; depth bound 328 = geometric, silicon has no write-count wall):
   1. `0x8e1b0 XP3G_PLM0 ← 0xffffffff` (gate open; host writes to `0x8e110`
      are rejected while closed — README:185-186)
   2. `0x8841c PRIV_MISC_1`: set 11|13, clear 12|14
@@ -35,8 +36,9 @@ Three-stage split mirroring patch 04's own structure:
   5. `0x88610 VSEC_HIERARCHY`: clear 12, set 0
   6. `0x8c2c0 CYA_0`: clear 2 (DIS_G2 chicken)
   7. `0x8c040 LINK_CONFIG_0 MAX_RATE[19:18] ← 2`
-  8. `0x8c1c0 PL_LINK_RATE[19:18] ← 0x40000` (Turing encoding — NOT the
-     GA100 whole-word 0x00240036)
+  8. `0x8c1c0 PL_LINK_RATE[18:17] ← 0x40000` (Turing encoding — NOT the
+     GA100 whole-word 0x00240036; field positions re-confirmed 4x against
+     Cyridd docs/research/615_BOOTER_COMPATIBILITY.md:238-245 + GRID_CPU_RM_REPORT.md:444 + VBIOS devinit strap PCIE_GEN3_CMP40HX_RESEARCH.md:270 (pinned clone a336711), 2026-12-06)
   Read-back discipline after each (patch 04 `policy_ok` seven-point set),
   canary per our existing V67 flow. All 8 writes ≪ depth 328.
   Variant note: physicsdolphin's TU106 **consumer** floor was 3 writes but
@@ -70,7 +72,11 @@ Three-stage split mirroring patch 04's own structure:
 - **220d lane spec: delivered** (`docs/cmp90hx/upstream/ga102-220d-payload-spec.md`)
   — base-pivot 2..=59 writes/one execution chosen, one-prime design, per-card
   `PCIE_MAGIC_D @0x820520` read mandatory (jdowning hardcodes A100 `0x200000`
-  — flagged fleet risk).
+  — flagged fleet risk; his own validated card reads `0x16e80000` yet still
+  trains, i.e. the constant is inert even on his die). Attribution: Cyridd's
+  tree names the register `PCIE_OPT_MAGIC` and only dumps it — the
+  feeds-VAL3 law is OUR 220d spec chain (physicsdolphin TU106 die-locality
+  evidence), not Cyridd's.)
 - **Docs**: `efi-unlock/README.md` §"Cross-upstream operating rules (2026-12)".
 - All uncommitted; bench matrix below is now the critical path (M1 first).
   **Bench status 2026-12-05 (evening): PAUSED — all CMP cards physically
@@ -84,7 +90,7 @@ Three-stage split mirroring patch 04's own structure:
 |---|---|---|---|
 | M1 | Do Stage P writes survive GSP boot on 50HX? | EFI payload writes + NO kick/TLS; post-boot read all 8 via gpu-peek-class BAR0 read + `lspci -vv` | **ANSWERED 2026-12-06 (runs #9/#10): YES-PARTIAL — 5/8 survive GSP boot intact (XP3G_PLM0 gate `0xffffffff`, XP3G_VAL0/OVR0, VSEC_HIERARCHY, CYA_0); the link-speed trio (PRIV_MISC_1/LINK_CONFIG_0/PL_LINK_RATE) is reprogrammed by GSP-RM during its own init → Stage-K post-bind re-apply REQUIRED for those three (as designed). Full chain GREEN same session: UEFI Stage-P (pivot single-launch) → Stage-K repair+mismatch=0 → kick/TLS/RL → `verdict=gen2` LNKSTA 5GT/s x16 both ends, 0 Xid. Blockers killed en route: bridge-BME-off (new-board zero-DMA), payload-slot layout (guard/gadget), `(rd|set)&~clr` RMW overlap (gen2-kick; native/gen2.c always correct), WPR2-up terminal (driver probe refusal).** Earlier priors kept for provenance: Zagitta PR #378 ("pass repeated after bind"); gen2-service v2 mock suite 20/20 → **21/21 now (overlap regression added)** |
 | M2 | Does bridge TLS + RL retrain from in-OS service land Gen2 on 20 GB x16 boards? | service on rjohny55-class board config; LnkSta-only acceptance | their 4-card Gen2 x16 precedent says yes |
-| M3 | Stock-driver P2P via registry dwords on 610.57.04 50HX? | `NVreg_RegistryDwords="RMDynBar1P2PEnable=1;RMDisableFeatureDisablement=1"` + p2pBandwidthLatencyTest; NEVER combine with Gen2 keys (GSP-boot poison, findings 2026-08) | passes → patches 06/07 scope shrinks |
+| M3 | Stock-driver P2P via registry dwords on 610.57.04 50HX? | `NVreg_RegistryDwords="RMDynBar1P2PEnable=1;RMDisableFeatureDisablement=1"` + p2pBandwidthLatencyTest; do NOT combine with Gen2 keys **on the stock carrier** (GSP-boot poison here, findings 2026-08; NOT intrinsic — satspace/FASTCHIP run Gen2 keys + P2P keys side by side on their patched carriers: SAT `STATIC-BAR1-P2P.md:111-115` (RMPcieLinkSpeed=0x5 + RMForceStaticBar1 in one string); FASTCHIP pairs `NVreg_EnablePCIeGen3=1` with the P2P fork config (`config/cmp50-gen2.conf:1`) — exact Gen2 key names differ, the combination-class point stands) | passes → patches 06/07 scope shrinks |
 | M4 | GA102 `220d` payload on llm2 (six-write grammar + per-card MAGIC_D + 20-series-NO-FLR vs 30-series-FLR semantics) | port `efi-gen2-port-plan.md` ticket 04 window against their canary-pre proof template | kills 7–8 min ladder |
 | M5 | Pre-OS full-kick arm per host (marker-gated) | only after M1/M2 | optional tier |
 
@@ -191,7 +197,7 @@ survive, 3 are reprogrammed by GSP-RM.** Survivors: `XP3G_PLM0` gate
 `0xffffffff`, `XP3G_VAL0`, `XP3G_OVR0`, `VSEC_HIERARCHY`, `CYA_0`.
 Rewritten by GSP-RM during its own init: `PRIV_MISC_1` (lost bit13),
 `LINK_CONFIG_0` (MAX_RATE back to 3), `PL_LINK_RATE` (Gen1) — exactly
-Zagitta PR#378 doctrine, now quantified word-by-word on our silicon.
+Zagitta issue #377 + open PR #378 doctrine (third-party head, cloned+pinned — upstream/CLONES.md), re-measured word-by-word on our silicon at run #10.
 Consequence: architecture stands as designed — Stage-P (UEFI) is real
 and worth shipping for gate+XP3G+CYA state; the link-speed trio REQUIRES
 Stage-K post-bind re-apply (gen2-service v2 repair mode does precisely
@@ -212,7 +218,71 @@ verdict=gen2`; LNKSTA cls=2 (5GT/s) x16 BOTH sides; nvidia-smi
 first full-chain green (UEFI Stage-P + GSP boot + Stage-K) on the new
 board, zero Xid, workloads undisturbed.
 
-Follow-ups banked: mock regression case for overlapping set/clr words;
+Follow-ups banked (upstream cross-audit 2026-12-06): same-gen RL
+re-assert before step-down (rjohny55 observe the first Recovery request
+can be refused without dropping DL_Active while a later identical one
+succeeds — their root-level `04-cmp50-pcie-gen2.patch:175-180` retries RL
+once after a 2-second observation window; Wh1stle05
+`patches/0017-…gen2-retrain-retry.patch` goes further (5 rounds of RL
+re-toggle); our manual FULL run is single-attempt per gen); D1 productization gate = `falcgen sim`
+replay + manifest-sidecar capture of the regenerated 11-write pivot
+payload (>10-write pitch-splice seam is upstream's weakest interp
+region); physicsdolphin pin freshness re-check before D1 (091975d is
+226 behind main as of 2026-12-06).
+New (Cyridd/P2P cross-audit): if a Stage-P minimality A/B ever runs,
+trim candidates are rows 2-3 (XP3G VAL0/OVR0) first — every verified cold
+Turing Gen2 success in Cyridd skipped them entirely (GRID:579-581), while
+our pivot opens the gate and writes them; and the untested combination to
+close before fleet rollout: OUR UEFI-Gen2 (Stage-P/K) + fork/patch P2P with
+a content check, simultaneously (FASTCHIP proves driver-Gen2 x P2P, M1
+proves UEFI-Gen2; nobody proved both at once) — with fleet telemetry on
+`current_link_speed` AFTER GSP init (Gen2 is not self-persisting; silent
+Gen1 fallback shows up as invisible bandwidth loss, FAST hardrules §8).
+D3 decisions owed (Zagitta cross-audit 2026-12-06): post-RESUME
+re-apply — upstream runs in-kernel with a PM-notifier (resume -> 5 s ->
+re-apply); our Type=oneshot fires at boot only, so on any host that ever
+suspends the link silently falls back to Gen1 — add a sleep/post-resume
+hook or declare resume out-of-scope in RUNBOOK-M1. One bench look worth
+it: TU102 counterpart of GA102's `GFX_SPEED_SELECT 0x823830←4` (their
+glmark2 15969->51703 — perf lever only, offset needs re-derivation for
+the 0x409650-family aperture) and a defensive ~50 ms settle between the
+BAR0 policy pass and config TLS (their `gen2.c:137`).
+Perf hygiene (ngthaihoc consensus audit): their ~6.4 GB/s Turing
+bandwidth ties to MRRS=512 (DEVCTL[14:12]←2) + ASPM-off/Common-Clock
+config hygiene — outside the 8-word policy by design; candidate for
+the fleet perf checklist, not Stage-K.
+90HX lineage audit (2026-12-06): D3 gate item = wedge detection
+before packaging (userspace LINK_CONFIG_0 pokes intermittently wedge
+XVE per jdowning/NatsumeAi text; repair already bounded but one
+field-wedge observation belongs in RUNBOOK); RL multi-attempt precedent
+is STRONGER than recorded (NatsumeAi hammers 80x50ms + 20x100ms
+in-kernel — informs same-gen re-assert); strict `0xffffffff` readback
+policy kept, but NatsumeAi ships Gen2 from PARTIALLY-open ECC_PLM
+(`consume.sh:5`, `ecc_more_open`) — record as scored knob for fleet
+cards we NO-EFFECT-reject; GLOSSARY naming collision to settle:
+0x82381c/20 are 'compute' selectors per Qi but 'graphics' per
+WildFlash's analysis (mechanics agree, labels don't), and
+0x823830/0x823808 (gfx/RT overrides) are unowned in our 90HX surface;
+vendored iatethelogs snapshot is 73bc5ea while the pin is 692dc418
+(~428 diff lines) — refresh or annotate line-number pointers.
+D1 evidence (slot-lineage audit): rjohny55's TU102 stockflow already
+ships a single-launch MULTI-FRAME grammar — gate/OVR0/VAL3/OVR3 chained
++ FECS relock + WPR2-kill words in ONE booter transaction
+(UPSTREAM_README.md:110-119 + 01-cmp50-stockflow.patch:340-386), using
+the same 0xBBxx frame page our v9 extension pitch occupies. Cite it at
+the pivot-blob productization/re-pin decision: capacity and grammar are
+field-proven by a third party, our blocker remains blob provenance only.
+Calibration gift (claim-90hx audit): Rhonstin's stock 220d readouts
+(FEAT `0xffffff8f`, WPR_CFG `0x0004cb8f`, PCIE_FUSE `0x002aaaaa`,
+SS0 `0x16122002`, SS1 `0x00000006` — STATUS.md:12,49-63) corroborate
+our W0 probe expectations; fold into pre-driver-probe-w0.md baseline
+table at next refresh.
+Fleet P2P sizing gate (patch-level audit 2026-12-06): deb default
+selector 8 (16 GiB) < 20 GiB FB -> silent mailbox fallback = FASTCHIP's
+host-RAM-corruption shape; selector 9 is the fix but no deb default,
+installer check, or patch gate enforces it (owner decision: bake 9 +
+probe, or warn at install). Details + detection method: docs/P2P.md.
+Original list: mock regression case for overlapping set/clr words;
 deb rev with the RMW fix; Stage-P productization decision (pivot blob
 + bridge-BME fix are real product changes, not just bench); llm2 NVRAM
 cleanup (`Boot0000 50HXDIAG`) and marker removal when bench closes.
@@ -230,7 +300,13 @@ cleanup (`Boot0000 50HXDIAG`) and marker removal when bench closes.
 - **20-series must NOT FLR / 30-series must FLR** (their v2.2.0 per-family
   `tx-no-flr` semantics) — matches our FEAT-PLM-doesn't-survive-FLR and
   rejoin16 one-shot observations; encode in the payload dispatcher, not
-  operator memory.
+  operator memory. Qualified by the upstream cross-audit (2026-12-06): the
+  invariant that actually protects us is *FLR never preserves unlock state*.
+  Pre-OS/cold-card FLR on 20-series stays forbidden (run #3: MMIO wedged);
+  **in-OS FLR with module unloaded + full re-establishment on reload is a
+  legitimate recovery path** — rjohny55 ships exactly that (second-pass
+  script:43,125,144; 4-card Gen2 x16 PASS @610.43.03), and our run #9
+  sysfs-FLR+rebind recovery agrees.
 - SBR claim window: XVE-page access pre-OS only inside claim+SBR window
   (no-SBR = hard hang 4 ms after first XVE read); a second in-transaction
   SBR re-latches ReBAR — never double-kick.

@@ -4159,9 +4159,14 @@ pcie_gen_unlock_debug(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
  * This ESP module already drives the same booter class (its own NVIDIA-
  * signed 610-era ucode blob, accepted by 615's FWSEC - that is why the
  * EFI-only compute unlock works on 615 at all) and v2.97 proved the
- * payload-slot patch + booter re-run mechanism (the {value,addr} write#2
- * frame at payload 0xF988/0xF9A4 — corrected 2026-12-05, see
- * STAGE-P-NOTES.md; the old 0xf948/0xf960 pair was guard+gadget).
+ * payload-slot patch mechanism (the {value,addr} write#2 frame at
+ * payload 0xF988/0xF9A4 — corrected 2026-12-05, see STAGE-P-NOTES.md;
+ * the old 0xf948/0xf960 pair was guard+gadget). Upstream-audit
+ * 2026-12-06 precision: what a RE-RUN never proved is LANDING — a
+ * second booter run does not execute the ROP chain (SEC2 ACR mutex,
+ * RomanKern GEN3-PROBE-RUN run 4; our run #8: 4/4 miss, 0xbadf5040).
+ * Patched frames land only when armed BEFORE the single chain launch
+ * per boot — the pivot-payload model (runs #9/#10).
  * Re-run once per {value,addr} pair, then do the pure
  * config-space half (TLS=2 both ends + upstream Retrain + LNKSTA poll),
  * mirroring nv_cmp50hx_retrain_gen2 in the kernel module.  Survivability
@@ -4219,6 +4224,12 @@ xp3g_gen2_booter_phase(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
             Print(L"xp3g-gen2: no booter context - write %s skipped\n", wr[i].nm);
             break;
         }
+        /* WARNING (upstream audit 2026-12-06): this legacy xp3g path refills
+         * the GUARD+GADGET pair (0xf948 holds the 0x00000CBD chain guard,
+         * see STAGE-P-NOTES §2 CORRECTION), not the retargetable write#2
+         * frame — and on a re-fire nothing lands anyway (SEC2 ACR mutex).
+         * Doubly no-op; left untouched pending owner decision (shipped
+         * artifact bytes). The functional half below is config TLS/RL. */
         pv = (volatile UINT32 *)(UINTN)(v67Phys + 0xf948);
         pa = (volatile UINT32 *)(UINTN)(v67Phys + 0xf960);
         *pv = wr[i].val;
@@ -4278,8 +4289,9 @@ xp3g_gen2_booter_phase(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
  * privileged write. One booter transaction per Stage-P write — our blob
  * is the preservation copy that PREDATES the claim module's recipe
  * tables, so its live capacity per launch is 1 slot write; the
- * physicsdolphin falcgen grammar (per-write unit 0x2C bytes, depth 328
- * hardware bound, FIELD-PROVEN 2..=328 on TU102) is the multi-write
+ * physicsdolphin falcgen grammar (per-write unit 0x30-byte pitch — the
+ * 0x2C figure was the superseded research model, STAGE-P-NOTES §7 — and
+ * depth 328 GEOMETRIC, FIELD-PROVEN 2..=328 on TU102) is the multi-write
  * reference — see efi-unlock/STAGE-P-NOTES.md.
  *
  * Unlike xp3g_gen2_booter_phase this chain takes its re-run through
@@ -4322,7 +4334,9 @@ xp3g_gen2_booter_phase(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
  * register (runs #5/#6 rb-unchanged with st=0). Write#2 chosen for the
  * retarget: its SS0 re-latch is redundant post-unlock, while write#1
  * (FEAT aperture) must keep running every launch. BAR0-style addresses
- * ride this frame fine (upstream Gen3 probe used 0x88084/0x880A4). */
+ * ride this frame fine: the verdict-bearing upstream CSB operand was
+ * 0x880A4 (GEN3-PROBE-RUN run 5), and full-form landing on OUR silicon
+ * is what the pivot runs #9/#10 proved (PIVOT VERIFY OK 8/8). */
 #define STAGE_P_SS0_CSB_ADDR    0x0082381cu  /* FEAT SS0 CSB-form: the
                                                * BAR0-readable view of
                                                * REG_FEAT_OVR_SM_SPD */
@@ -4454,7 +4468,12 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
      * latches (0x88888888 @ CSB-style 0x00409664, host-readable at BAR0
      * 0x82381c). A: BAR0-form addr; B: FECS-form addr. Post-run slot
      * dump shows whether the payload re-latched our patched words at all.
-     * Restore attempt R re-latches SS0=0x88888888 for the OS boot. */
+     * Restore attempt R re-latches SS0=0x88888888 for the OS boot.
+     * Known limitation (upstream audit 2026-12-06): the post-launch
+     * verify read is hardwired to the SS0 CSB view, which is host-
+     * poisoned after launch #1 — this table proves frame identity and
+     * chain survival (st/halt), NOT landing; an A-vs-B re-ask must
+     * read back the WRITTEN address inside the same armed launch. */
     {
         struct { UINT32 val; UINT32 addr; const CHAR16 *nm; } tst[] = {
             { STAGE_P_PROBE_A, STAGE_P_SS0_CSB_ADDR, L"A:SS0-BAR0-form" },

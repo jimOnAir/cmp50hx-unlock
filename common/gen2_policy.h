@@ -61,7 +61,14 @@
 #define GEN2_KICK_ADDR  CMP50_REG_PCIE_LTSSM     /* 0x8872c — NEVER a
                               * policy row (I5): Stage K stays in-OS by
                               * architecture (STAGE-P-NOTES), the kick is
-                              * consumer sequencing, not word semantics.   */
+                              * consumer sequencing, not word semantics.
+                              * Recorded divergence: rjohny55/jdowning
+                              * treat LTSSM=6 as a verified policy row
+                              * each apply does readback +
+                              * rollback, rjohny55 passes it twice per boot
+                              * (01-cmp50-stockflow.patch:2035,2048),
+                              * jdowning once; we kick once, gated on
+                              * LNKCAP.SLS.   */
 #define GEN2_KICK_VALUE 6u
 
 /* --- the semantic knob ---------------------------------------------------
@@ -84,7 +91,10 @@
 #define GEN2_PL_RATE_FIELD  ((3u) << 17)      /* 0x00060000 */
 #if GEN2_TARGET_GEN == 2
 /* Turing PL_LINK_RATE [18:17] Gen2 datum — NOT the GA100 whole-word
- * 0x00240036 (different encoding family; cf. the 220d spec decoy). */
+ * 0x00240036: ngthaihoc's own test arithmetic demystifies that constant
+ * as seed|0x40000 (0x00200036 -> 0x00240036 under mask 0x00060000,
+ * link_test.go:521,539-543) — same field, different seed. Consensus
+ * check 2026-12-06: three independent dialects agree [18:17]. */
 #define GEN2_PL_RATE_VAL 0x00040000u
 #else
 #define GEN2_PL_RATE_VAL GEN2_UNRESOLVED

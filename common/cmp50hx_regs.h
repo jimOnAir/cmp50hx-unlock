@@ -26,7 +26,11 @@
  * policy; re-applying after that one-shot revert is stable. Adoption is
  * one-shot per power cycle (LTSSM kick), so this must run before anything
  * else adopts the locked set. XP3G_VAL3/OVR3 are deliberately omitted: an
- * A/B on 2026-09-13 proved the unlock works without them. */
+ * A/B on 2026-09-13 proved the unlock works without them — on OUR tested
+ * Turing set only. Cross-upstream record (2026-12-06): rjohny55's policyOk
+ * REQUIRES OVR3←4 / VAL3←0x200000 with full rollback, and every validated
+ * jdowning path writes them — load-bearing upstream. GA102/220d spec plans
+ * the per-card MAGIC_D variant + E3 bisection. */
 #define CMP50_REG_PCIE_MISC1        0x0008841CUL
 #define CMP50_REG_PCIE_LTSSM        0x0008872CUL
 #define CMP50_REG_PCIE_CFG0         0x0008C040UL

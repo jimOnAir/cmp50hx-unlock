@@ -9,6 +9,13 @@
  * decoded names printed in failure dumps exist nowhere else, so EFI and
  * ko halt diagnostics cannot drift apart.
  *
+ * Cross-family caveat (90HX corpus audit 2026-12-06): the pinned 90HX
+ * repos contain NO SEC2/falcon/halt material at all — these code semantics
+ * rest on TU10x disasm + nvuu-sweep + nvswitch headers. When this
+ * dictionary decodes GA102 SEC2 (claim-90hx/booter_diag.c), it is an
+ * UNVERIFIED cross-family mirroring: names are diagnostics, never verdicts
+ * (consistent with this header's own never-guess contract).
+ *
  * Dictionary v3 sources (read-only reference sweep, nvuu-sweep):
  *   - loader/src/tx_booter.rs:782-840 — post-halt mailbox0 dictionary v3
  *     (mailbox0_verdict) and the EXCAUSE names (exci_cause_name);

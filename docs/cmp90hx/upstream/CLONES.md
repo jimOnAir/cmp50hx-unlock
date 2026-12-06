@@ -16,6 +16,7 @@ reading new commits as a fresh supply-chain review.
 | Repo | Pinned HEAD | Commit date | Path | Live remote |
 |---|---|---|---|---|
 | `Zagitta/gpu-unlock` | `7eb51bccae0a0b7e599e084d971170e9a1e82d0c` | 2026-10-28 | `work/upstream/Zagitta-gpu-unlock` |
+| `PipelineDude/gpu-unlock` (head of Zagitta PR #378, branch `cmp90hx-gen2`) | `a3777e72df018a04bbd0a8eaf0e57026f226934e` | 2026-12-06 | `work/upstream/PipelineDude-gpu-unlock` |
 | `KohakuBlueleaf/KohakUnlock` | `a3810918e9596696d582d11e0ef87f039b9dbdaf` | 2026-11-01 | `work/upstream/KohakuBlueleaf-KohakUnlock` |
 | `KohakuBlueleaf/mmapeak` | `cb43e95423be799eeb038cce0dfca1ba1c5572a8` | 2026-10-25 | `work/upstream/KohakuBlueleaf-mmapeak` |
 | `lixiangwuxian/cmpunlocker` | `2d10f891a58824f0591c3332c4eccf37ff36b086` | 2026-10-07 | `work/upstream/lixiangwuxian-cmpunlocker` |

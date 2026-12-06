@@ -148,7 +148,7 @@ Order = execution order (falcgen `--writes` semantic,
 `PD:docs/falcgen-manual.md:365-366`). Values `0xffffffff` unless noted.
 Status column key: **[L220d]** = landed on OUR `10de:220d` via a 610 chain
 (success-recipe.md §2 rows / findings.md); **[J16]** = jdowning bench-proven
-GA102 (one write per FLR-separated module load, `work/upstream/jdowning100-cmpunlocker/bench/rejoin16-apply-all.sh:62-99`);
+GA102 (one write per FLR-separated module load, `work/upstream/jdowning100-cmpunlocker/bench/rejoin16-apply-all.sh:62-99`); **[NAT]** = NatsumeAi `.07` second GA102 record — walks the identical 34 addresses one-per-load on 220d VBIOS 94.02.74.00.07 with published Gen2-x4 results (`NatsumeAi.../scripts/cmp90hx-gen2-consume.sh:18-27`; self-reported, no raw logs — grades one notch below [J16], closes the former 'only silicon record' gap);
 **[UP]** = upstream GA106/GA102-silicon proven; **[PC]** = needs per-card read/verify.
 
 | # | addr | value | group | status / note |
@@ -187,6 +187,24 @@ hardcodes `0x8e12c←0x00200000` (the A100-line bit21-shaped value)
 (`work/upstream/jdowning100-cmpunlocker/90hx/0016-...patch:69-70,322-323`) —
 bench-validated on his GA102 card(s) only. Per upstream's die-locality law,
 fleet rollout must replace the constant with a per-card `0x820520` read
+(strongest corroboration, jdowning cross-audit 2026-12-06: his validated
+220d card reads `0x00820520 = 0x16e80000` — `bench/bar0-baseline.txt:9`,
+mirrored by `XP3G_STATUS3 :11` — yet his flow hardcodes the A100
+`0x00200000` into VAL3 and still trained Gen2: the constant was inert on
+his own die too. E3 bisection candidate: OVR3/VAL3 may drop entirely on
+220d. Related dialect note: the WHOLE-WORD `0x8c1c0←0x00240036` is
+written by jdowning's GENERIC block (`driver/patches/pcie-gen2.patch:230`
++ constant :25 — value = seed|0x40000 under field [18:17], cf. ngthaihoc
+link_test arithmetic), and by every GA100 cmpunlocker tree (lixiang
+:230, constants.yaml:77); his GA102-validated 90hx/0016 path omits PL,
+and our shipped 0016 follows it — 220d Gen2 demonstrably trains with
+LINK_CONFIG_0 alone. PL stays in the payload word list as belt-and-braces
+unless E3 trims it. E3 checklist adds: `0x8200fc` OPT_PLM (opened by
+every GA100 privilege set — amogh/lixiang patch:84-91 — absent from our
+90HX table/38-word list; jdowning GA102 runs without it, so likely fine,
+verify at bench) and post-chain WPR-permission audit `0x1fa814/0x1fa818`
+bits 0xf00 (lixiang EFI booter.c:284-301,371: "each SEC2 invocation can
+recreate WPR2 permissions" — check/restore alongside restore_frts))
 (A/B per card; the mask table itself is unaffected because VAL writes are
 host-side).
 
