@@ -172,10 +172,13 @@ kernel_scan_initrd() {
     local found_any=0
     for image in /boot/initrd.img-* /boot/initramfs.img-*; do
         [[ -e "${image}" ]] || continue
-        found_any=1
         local tmp hits
         tmp="$(mktemp -d)"
         unmkinitramfs "${image}" "${tmp}" >/dev/null 2>&1 || { log "unmkinitramfs failed on ${image}"; rm -rf "${tmp}"; continue; }
+        # Count only images we actually examined: found_any was set BEFORE
+        # extraction, so with every extraction failing the vacuous-warning
+        # below never fired and the leg kept its PASS (hunt: test-harness).
+        found_any=1
         hits="$(find "${tmp}" -name 'nvidia*.ko*' | head -5)"
         if [[ -n "${hits}" ]]; then
             if [[ "${phase}" == "assert-removed" ]]; then
@@ -447,6 +450,7 @@ phase_loop() {
         if (( LC_DIED )); then
             printf 'LIFECYCLE_LEG_%s_SKIP_container_dead\n' "${name}"
             LEGS_FAILED=$((LEGS_FAILED + 1))
+            LEG_OK=0
             return 0
         fi
         if [[ "$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null || true)" != "true" ]]; then
@@ -458,13 +462,19 @@ phase_loop() {
         fi
         if "${run[@]}" "$@"; then
             printf 'LIFECYCLE_LEG_%s_PASS\n' "${name}"
+            LEG_OK=1
         else
             printf 'LIFECYCLE_LEG_%s_FAIL\n' "${name}"
             LEGS_FAILED=$((LEGS_FAILED + 1))
+            LEG_OK=0
         fi
+        # Return status used to be the final printf/assignment — ALWAYS 0,
+        # which made the offline `run_leg && run_leg` guards dead and let
+        # offline_PASS print over failed legs (hunt: test-harness high).
+        # Chain callers must read LEG_OK.
     }
 
-    local debname
+    local debname LEG_OK=0
     debname="/lc-debs/$(basename "${deb}")"
     run_leg "install1"      install-online "${debname}"
     run_leg "assert1"       assert-install "${kernels[@]}"
@@ -492,12 +502,15 @@ phase_loop() {
     if (( ! skip_offline )); then
         log "=== offline leg: disconnecting container network ==="
         docker network disconnect bridge "${container}"
-        if run_leg "offline_install" offline-install "${debname}" \
-           && run_leg "offline_assert" assert-install "${kernels[@]}"; then
+        run_leg "offline_install" offline-install "${debname}"
+        if (( LEG_OK )); then run_leg "offline_assert" assert-install "${kernels[@]}"; fi
+        if (( LEG_OK )); then
             run_leg "offline_purge" purge
-            if run_leg "offline_reinstall" offline-install "${debname}" && run_leg "offline_assert2" assert-install "${kernels[@]}"; then
-                printf 'LIFECYCLE_LEG_offline_PASS\n'
-            fi
+            if (( LEG_OK )); then run_leg "offline_reinstall" offline-install "${debname}"; fi
+            if (( LEG_OK )); then run_leg "offline_assert2" assert-install "${kernels[@]}"; fi
+        fi
+        if (( LEG_OK )); then
+            printf 'LIFECYCLE_LEG_offline_PASS\n'
         else
             printf 'LIFECYCLE_LEG_offline_FAIL\n'
         fi

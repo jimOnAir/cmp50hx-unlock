@@ -711,8 +711,14 @@ static uint x2_size_mb = 256;
 module_param(x2_size_mb, uint, 0644);
 MODULE_PARM_DESC(x2_size_mb, "BAR1 claim size in MiB for x2_aperture (must be a Resizable BAR size; default: 256)");
 
-/* Largest Resizable-BAR size index whose byte size (PCIe r4.0 §7.8.6:
- * 2^(20+N) bytes, our index counts from 4 MiB = 2^22) fits want_mib.
+/* Largest Resizable-BAR size index whose byte size (PCIe r4.0 §7.8.6
+ * 2^(20+N) bytes). Encoding is the KERNEL's, shared by
+ * pci_rebar_get_possible_sizes() and pci_resize_resource()'s size arg:
+ * bit N <-> size 2^N MiB. The first version indexed sizes from 4 MiB at
+ * idx 0 while testing bit idx -- off by TWO in both the bitmap test and
+ * the resize argument, so e.g. want=256M requested 64M (2026-12-06
+ * external bug hunt). Bits 0/1 (1M, 2M) sit below this module's
+ * documented 4 MiB floor and are skipped.
  * Returns 0 and stores the index, or -EINVAL for an impossible request
  * (< 4 MiB) and -EOPNOTSUPP when the capability offers nothing at or
  * below the want (B2-P23: named outcomes, no silent downsize). */
@@ -722,8 +728,8 @@ static int x2_pick_size(u64 possible, u32 want_mib, int *best)
 
 	if (want_mib < 4)
 		return -EINVAL;
-	for (idx = 0; idx < 64; idx++) {
-		u64 bytes = (u64)SZ_4M << idx;
+	for (idx = 2; idx < 64; idx++) {
+		u64 bytes = (u64)SZ_1M << idx;
 
 		if (bytes > (u64)want_mib * SZ_1M)
 			break;
@@ -804,7 +810,9 @@ static int gpu_unlock_x2_claim(struct unlock_transaction_work *work)
 	ret = pci_request_selected_regions(pdev, BIT(X2_BAR), "gpu_unlock");
 	if (ret) {
 		int back = gu_pci_resize_bar(pdev, X2_BAR,
-						 cur ? ilog2((u64)cur) - 22 : 0);
+						 cur ? ilog2((u64)cur) - 20 : 0);
+						 /* kernel size index:
+						  * 2^N MiB <-> ilog2(bytes)-20 */
 
 		dev_warn(&pdev->dev, "x2: BAR1 window claim refused (%d), rolled back to %pa%s\n",
 			 ret, &cur, back ? " (rollback FAILED, BAR stays resized)" : "");
@@ -1457,17 +1465,23 @@ static int gu_window_view(struct unlock_transaction_work *work,
 {
 	unsigned long start, len;
 	char *colon;
-	size_t n = 0, i;
+	size_t n = 0, i, need;
 
 	if (!gu_window || !*gu_window || base->count <= GU_PAYLOAD_MAX_WRITES)
 		return 0;
 	start = simple_strtoul(gu_window, &colon, 0);
 	if (*colon != ':' || kstrtoul(colon + 1, 0, &len))
 		return GU_RESULT(-EINVAL);
-	if (start == 1 || !len || start >= base->count || start + len > base->count)
+	/* Overflow-safe bounds (2026-12-06 external bug hunt): raw
+	 * `start + len` and `len + 2` both WRAP for a hostile len
+	 * (kstrtoul caps at ULONG_MAX; ULONG_MAX + small wraps to small),
+	 * so len=ULONG_MAX passed both checks and looped ~2^64 times over
+	 * the 10-entry stack buffer. Subtract instead of add. */
+	if (start == 1 || !len || start >= base->count ||
+	    len > base->count - start)
 		return GU_RESULT(-ERANGE);
-	if (len + (start > 1 ? 2 : 0) > buf_count ||
-	    len + (start > 1 ? 2 : 0) > work->payload->writes)
+	need = len + (start > 1 ? 2 : 0);	/* no wrap: len <= count - start */
+	if (need > buf_count || need > work->payload->writes)
 		return GU_RESULT(-E2BIG);
 	if (start > 1) {
 		buf[n++] = base->entries[0];

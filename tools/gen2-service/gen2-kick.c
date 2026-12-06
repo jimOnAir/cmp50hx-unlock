@@ -32,8 +32,10 @@
  * (fused/rejected). The gate word is handled first: if closed, one
  * re-open attempt (write 0x8e1b0 = 0xffffffff, settle, read back); if
  * the readback is still closed we fail-closed SKIP with result
- * `gate_locked` and zero writes to any other word. `--probe-only` stays
- * strictly READ-ONLY (unchanged); `--no-repair` keeps the original
+ * `gate_locked` and zero writes to any other word. `--probe-only` never
+ * touches GPU registers; its one permitted config-space write is the
+ * standard memory-enable bit bar0_map needs for BAR0 decode (audited as
+ * event=mem_enable; external bug hunt, low). `--no-repair` keeps the original
  * verify-only fail-closed semantics for the bench fallback tier.
  *
  * TARGET + STEP-DOWN (lesj0610/cmpunlocker PR #6 pattern — read
@@ -156,6 +158,16 @@
 #define GATE_OPEN_VAL (gen2_policy_words[0].set)
 /* LNKSTA init sentinel: all-ones = not read/unavailable */
 #define LNKSTA_UNREAD 0xffffU
+
+/* All-ones LNKSTA is a NON-VERDICT: sysfs config reads succeed and return
+ * 0xffff when the device is not answering (D3hot, absent, wedged) — the
+ * raw CLS nibble then reads 0xf and certifies a phantom Gen3. Every
+ * verdict site must use lnk_cls(); 0xffff maps to 0 (fail-closed).
+ * (2026-12-06 external bug hunt: false exit-0 Gen2 certification.) */
+static unsigned lnk_cls(uint16_t sta)
+{
+	return sta == LNKSTA_UNREAD ? 0U : (unsigned)(sta & PCI_EXP_LNKSTA_CLS);
+}
 /* config-space capability walk bounds (single-TU dialect: the kernel
  * headers that define these are unavailable here) */
 #define PCI_CAP_FIRST    0x40  /* first capability offset */
@@ -277,7 +289,8 @@ static int ks_retryable(ks_state_t s)
 
 /* Run mode: explicit replacement for the probe_only/repair/wait_driver
  * boolean product. DUMP short-circuits in main before anything else;
- * PROBE is strictly READ-ONLY and wins over the service flags (documented
+ * PROBE touches no GPU registers (memory-enable config bit aside, see
+ * bar0_map) and wins over the service flags (documented
  * precedence — historically encoded in if-order, with a loud note now);
  * FULL consults repair/wait_driver. --no-repair stays a FULL sub-option
  * (verify-only ladder that still kicks when the policy reads clean). */
@@ -507,10 +520,19 @@ static void *bar0_map(const struct pci_device *pd, int rw)
 
 		if (read(fd, &c, 1) == 1 && c == '0') {
 			if (lseek(fd, 0, SEEK_SET) == 0 &&
-			    write(fd, "1\n", 2) != 2)
+			    write(fd, "1\n", 2) != 2) {
 				log_dbg("tool=%s event=enable_write_failed "
 				     "bdf=%s errno=%d", TOOL_NAME, pd->bdf,
 				     errno);
+			} else {
+				/* The write was previously silent; make it an
+				 * audit-visible exception to probe read-only
+				 * (external bug hunt, low). */
+				log_line("tool=%s event=mem_enable bdf=%s "
+				     "note=standard PCI command bit, BAR0 "
+				     "decode required; GPU registers untouched",
+				     TOOL_NAME, pd->bdf);
+			}
 		}
 		close(fd);
 	}
@@ -551,6 +573,29 @@ static void bar0_w32(void *bar0, uint32_t off, uint32_t val)
 	*(volatile uint32_t *)((char *)bar0 + off) = val;
 }
 
+/* Two-sided liveness test: every Stage-P word reads all-ones (D3 or a
+ * wedged BAR). Shared by the verify classifier and the repair gate —
+ * continuing into repair on a dead BAR0 wrote 7 words into nothing
+ * (2026-12-06 external bug hunt). */
+static int bar0_dead_word(uint32_t v)
+{
+	/* Both documented unread classes (common/cmp50hx_regs.h via
+	 * gen2_policy.h): all-ones/no-decode AND 0xBADF**** poison. The
+	 * verify header always said so; the check now does too (external
+	 * bug hunt, low: CMP50_IS_BADF previously unused here). */
+	return MMIO_UNCLAIMED(v) || CMP50_IS_BADF(v);
+}
+
+static int bar0_dead(const void *bar0)
+{
+	size_t i;
+
+	for (i = 0; i < STAGEP_COUNT; i++)
+		if (!bar0_dead_word(bar0_r32(bar0, stagep_words[i].addr)))
+			return 0;
+	return 1;
+}
+
 /*
  * Read the 8 Stage-P words and diff against expectations. Reads ONLY.
  * Returns the number of mismatched words (0 = Stage-P intact); the all
@@ -561,13 +606,8 @@ static int stagep_verify(const struct pci_device *pd, const void *bar0,
 {
 	size_t i;
 	int bad = 0;
-	int dead = 1;
 
-	for (i = 0; i < STAGEP_COUNT; i++) {
-		if (!MMIO_UNCLAIMED(bar0_r32(bar0, stagep_words[i].addr)))
-			dead = 0;
-	}
-	if (dead) {
+	if (bar0_dead(bar0)) {
 		log_line("tool=%s event=bar0_unclaimed bdf=%s action=%s "
 		     "verdict=all Stage-P words read 0xffff... (D3/wedge?)",
 		     TOOL_NAME, pd->bdf, action);
@@ -816,20 +856,29 @@ static ks_state_t full_mode(struct pci_device *gpu, struct pci_device *up,
 		return gate == 0 ? KS_GATE_CLOSED : KS_GATE_LOCKED;
 	}
 
+	int dead_skip = 0;
+
 	/* Precondition 2: Stage-P state. Repair mode (default) re-applies
 	 * mismatched words; only words still wrong after the write fail
 	 * closed. --no-repair keeps the original verify-only gate. */
+
 	bad = stagep_verify(gpu, bar0, "full");
-	if (bad && o->repair)
-		bad = stagep_repair(gpu, bar0);
+	if (bad && o->repair) {
+		if (bar0_dead(bar0))
+			dead_skip = 1; /* bar0_unclaimed log already emitted */
+		else
+			bad = stagep_repair(gpu, bar0);
+	}
 	if (bad) {
 		log_line("tool=%s event=result bdf=%s mode=full "
 		     "result=%s bad_words=%d note=%s",
 		     TOOL_NAME, gpu->bdf, ks_token(KS_FAIL_POLICY_MISMATCH),
 		     bad,
-		     o->repair ? "policy words still wrong after repair "
-			       "write; no kick/TLS issued"
-			       : "no writes issued");
+		     dead_skip ? "BAR0 dead (all-ones) - repair skipped, no "
+			         "writes issued"
+			       : o->repair ? "policy words still wrong after "
+			         "repair write; no kick/TLS issued"
+			         : "no writes issued");
 		munmap(bar0, BAR0_MAP_SIZE);
 		return KS_FAIL_POLICY_MISMATCH;
 	}
@@ -919,6 +968,8 @@ static ks_state_t full_mode(struct pci_device *gpu, struct pci_device *up,
 				if (cfg_r16(gpu, gpu->exp + PCI_EXP_LNKSTA,
 					    &sta))
 					goto bar0_out;
+				if (sta == LNKSTA_UNREAD)
+					continue; /* not answering: keep polling */
 				if ((sta & PCI_EXP_LNKSTA_CLS) >= gen)
 					break;
 			}
@@ -930,25 +981,24 @@ static ks_state_t full_mode(struct pci_device *gpu, struct pci_device *up,
 			 * diagnostic, not a pass (--allow-gen1 exists to
 			 * document the floor, not to bless Gen1).
 			 */
-			if ((sta & PCI_EXP_LNKSTA_CLS) >= gen &&
-			    (sta & PCI_EXP_LNKSTA_CLS) >=
-				    PCI_EXP_LNKSTA_CLS_5_0GB) {
+			if (lnk_cls(sta) >= (unsigned)gen &&
+			    lnk_cls(sta) >= PCI_EXP_LNKSTA_CLS_5_0GB) {
 				log_line("tool=%s event=result bdf=%s "
 				     "mode=full result=%s "
 				     "attempts=%d kick=%d verdict=gen%u",
 				     TOOL_NAME, gpu->bdf,
 				     ks_token(KS_PASS_RETRAIN), polls,
 				     kick_written,
-				     (unsigned)(sta & PCI_EXP_LNKSTA_CLS));
+				     lnk_cls(sta));
 				log_lnksta(gpu, "gpu");
 				log_lnksta(up, "bridge");
 				munmap(bar0, BAR0_MAP_SIZE);
 				return KS_PASS_RETRAIN;
 			}
 			log_line("tool=%s event=retrain_timeout bdf=%s "
-			     "target_gen=%d polls=%d cls=%u", TOOL_NAME,
-			     gpu->bdf, gen, polls_here,
-			     (unsigned)(sta & PCI_EXP_LNKSTA_CLS));
+			     "target_gen=%d polls=%d cls=%u%s", TOOL_NAME,
+			     gpu->bdf, gen, polls_here, lnk_cls(sta),
+			     sta == LNKSTA_UNREAD ? " note=lnksta_all_ones" : "");
 			if (gen <= floor)
 				break;
 			log_line("tool=%s event=step_down bdf=%s from_gen=%d "
@@ -1262,6 +1312,12 @@ int main(int argc, char **argv)
 		if (cap < floor)
 			cap = floor;
 		target_eff = o.target < cap ? o.target : cap;
+		/* Floor the EFFECTIVE target (external bug hunt #13): the floor
+		 * previously only lifted `cap`, so `--target-gen 1` without
+		 * --allow-gen1 produced target_eff=1 and the post-bind check
+		 * certified a Gen1 link as noop_already_gen2, exit 0. */
+		if (target_eff < floor)
+			target_eff = floor;
 		log_line("tool=%s event=target bdf=%s requested_gen=%d "
 		     "gpu_lnkcap_sls=%u bridge_lnkcap_sls=%u cap_gen=%d "
 		     "floor_gen=%d effective_gen=%d", TOOL_NAME, gpu.bdf,
@@ -1290,6 +1346,14 @@ int main(int argc, char **argv)
 		 * (#378) — checking early would no-op the whole point.
 		 */
 		if (cfg_r16(&gpu, gpu.exp + PCI_EXP_LNKSTA, &sta)) {
+			exit_code = 1;
+			continue;
+		}
+		if (sta == LNKSTA_UNREAD) {
+			log_line("tool=%s event=cfg_io bdf=%s "
+			     "note=LNKSTA reads all-ones (card not answering: "
+			     "D3/absent/wedged); fail-closed, not a noop",
+			     TOOL_NAME, gpu.bdf);
 			exit_code = 1;
 			continue;
 		}

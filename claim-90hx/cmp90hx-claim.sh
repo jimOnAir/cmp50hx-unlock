@@ -251,7 +251,11 @@ fi
 
 mkdir -p "$STATE"
 claim_ok=0
-if insmod "$KO" targets="$BDF" resume=0 $(claim_module_opts) 2>/tmp/cmp90hx-claim.insmod; then
+# Unique mktemp, NOT a fixed /tmp path: this runs as root and a
+# pre-created symlink at the fixed name redirects root's write
+# (2026-12-06 external bug hunt).
+insmod_log="$(mktemp -t cmp90hx-claim.insmod.XXXXXX)"
+if insmod "$KO" targets="$BDF" resume=0 $(claim_module_opts) 2>"$insmod_log"; then
     # The ko synchronously verifies every write (pass=… ret=0) and prints
     # "unlocked" before handoff — that IS the authoritative verdict: the ko
     # restores the command register afterwards, so a BAR0 re-read from here
@@ -261,10 +265,10 @@ if insmod "$KO" targets="$BDF" resume=0 $(claim_module_opts) 2>/tmp/cmp90hx-clai
         say "gen2-claim: claim-ok ${landed}/6 landed (link truth: boot digest cmp90hx-gen2 line)"
         claim_ok=1
     else
-        say "gen2-claim: gen1-fallback claim incomplete ${landed:-0}/6 landed (see dmesg + /tmp/cmp90hx-claim.insmod)"
+        say "gen2-claim: gen1-fallback claim incomplete ${landed:-0}/6 landed (see dmesg + $insmod_log)"
     fi
 else
-    say "gen2-claim: gen1-fallback insmod failed: $(tail -1 /tmp/cmp90hx-claim.insmod 2>/dev/null)"
+    say "gen2-claim: gen1-fallback insmod failed: $(tail -1 "$insmod_log" 2>/dev/null)"
 fi
 rmmod gpu_unlock 2>/dev/null || true
 # ARM ONLY ON SUCCESS (ticket 16; mirrors the EFI's [10c] rule): the two

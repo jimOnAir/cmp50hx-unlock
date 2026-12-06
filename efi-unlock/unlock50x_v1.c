@@ -835,8 +835,13 @@ static void u40x_vbios_dump(void) {
     if (EFI_ERROR(st) || !f) { Print(L"[vbios] open fail %r\n", st); uefi_call_wrapper(root->Close, 1, root); return; }
     base = gBar0Base ? gBar0Base : 0xF6000000U;
     Print(L"[vbios] dump 1MB from BAR0+0x11000 (bar=0x%x)...\n", base);
+    /* mmio_read32() already adds gBar0Base — passing it absolute
+     * addresses DOUBLE-added the base and dumped 1 MB of unrelated
+     * physical memory (2026-12-06 external bug hunt; VBIOS_DUMP build
+     * only). Read absolute here; mmio_read32 cannot express the
+     * fallback base at all. */
     for (i = 0; i < sizeof(rom); i += 4)
-        *(UINT32*)(rom + i) = mmio_read32((base + 0x11000U + (UINT32)i) & 0xFFFFFFFFU);
+        *(UINT32*)(rom + i) = *(volatile UINT32 *)(UINTN)(base + 0x11000U + (UINT32)i);
     Print(L"[vbios] head=%02x%02x%02x%02x (55aa=PCI-ROM ok)\n",
           rom[0], rom[1], rom[2], rom[3]);
     uefi_call_wrapper(f->Write, 3, f, &wrote, rom);
@@ -916,25 +921,19 @@ cfg_write16(UINTN offset, UINT16 val)
 static UINT32
 pci_cfg_rd_bdf(UINTN bus, UINTN dev, UINTN fn, UINTN Reg)
 {
-    UINT32 val = 0xFFFFFFFFU;
-    UINT64 Addr;
-    if (!gRb) return val;
-    Addr = ((UINT64)bus << 20) | ((UINT64)dev << 15) |
-           ((UINT64)fn << 12) | ((UINT64)Reg & 0xFFF);
-    uefi_call_wrapper(gRb->Pci.Read, 5, gRb,
-        EfiPciIoWidthUint32, Addr, 1, &val);
-    return val;
+    /* MUST reuse the finder's encoding (u40x_enc_found): the first version
+     * hardcoded the compact layout here, so on specification-layout firmwares
+     * these gen2/rebar helpers addressed the WRONG device (live log: probe
+     * reads 0xffffffff; external bug hunt #10 — the enc doctrine beside
+     * u40x_pci_rbdf is binding for ALL post-discovery config access). */
+    return u40x_pci_rbdf(bus, dev, fn, Reg, u40x_enc_found);
 }
 
 static void
 pci_cfg_wr_bdf(UINTN bus, UINTN dev, UINTN fn, UINTN Reg, UINT32 v)
 {
-    UINT64 Addr;
-    if (!gRb) return;
-    Addr = ((UINT64)bus << 20) | ((UINT64)dev << 15) |
-           ((UINT64)fn << 12) | ((UINT64)Reg & 0xFFF);
-    uefi_call_wrapper(gRb->Pci.Write, 5, gRb,
-        EfiPciIoWidthUint32, Addr, 1, &v);
+    /* same encoding doctrine as pci_cfg_rd_bdf (external bug hunt #10) */
+    u40x_pci_wbdf(bus, dev, fn, Reg, v, u40x_enc_found);
 }
 
 /* ==== Multi-root-bridge support ====
@@ -1684,10 +1683,19 @@ u40x_preflight_config(void)
 
     pointer = cfg8_at(cfg, 0x34);
     while (pointer != 0) {
-        UINT8 id = cfg8_at(cfg, pointer);
-        UINT8 next = cfg8_at(cfg, pointer + 1);
-        UINT16 ctrl = cfg16_at(cfg, pointer + 2);
+        UINT8 id, next;
+        UINT16 ctrl;
         UINTN length = 0;
+
+        /* Bound FIRST (external bug hunt, low): malformed config space can
+         * point the walker at or past the 256-byte header end, and the
+         * first version read id/next/ctrl through the raw pointer before
+         * checking it — a 4-byte over-read. */
+        if (pointer < 0x40u || pointer > 0xF8u)
+            break;
+        id = cfg8_at(cfg, pointer);
+        next = cfg8_at(cfg, pointer + 1);
+        ctrl = cfg16_at(cfg, pointer + 2);
 
         if (++steps > 40 || pointer < 0x40 || pointer > 0xf8 || (pointer & 3U) != 0) {
             Print(L"[50HX] PREFLIGHT reject: cap ptr 0x%x step %u\n", pointer, (UINT32)steps);
@@ -1976,6 +1984,13 @@ static BOOLEAN u40x_prom_gate(EFI_HANDLE IH)
     }
     for (i = 0; i < bytes / 4; i++)
         ((volatile UINT32 *)buf)[i] = mmio_read32(U40X_PROM_WINDOW + i * 4);
+    if (bytes & 3u) {
+        /* Digest must cover exactly `bytes`: 1-3 uninitialized pool bytes
+         * entered the hash for non-multiple-of-4 pins (fail-closed but
+         * never matching; recheck lows). Merge the real tail dword. */
+        UINT32 tail = mmio_read32(U40X_PROM_WINDOW + (bytes & ~3u));
+        CopyMem((UINT8 *)buf + (bytes & ~3u), &tail, bytes & 3u);
+    }
     GuSha256(buf, bytes, dig);
     for (i = 0; i < 32; i++) {
         hexw[2 * i] = hx[dig[i] >> 4];
@@ -2149,7 +2164,10 @@ set_gpu_time(void)
         UINTN y, m;
         for (y = 1970; y < t.Year; y++)
             days += 365 + (((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0));
-        for (m = 0; m < t.Month - 1; m++)
+        /* clamp: EFI_TIME.Month == 0 made `t.Month - 1` wrap to UINTN_MAX
+         * and walk mdays[] off the end (bOk only validates Year; recheck
+         * lows). */
+        for (m = 0; m < 12 && m + 1 < t.Month; m++)
             days += mdays[m];
         if (t.Month > 2 && (((t.Year % 4 == 0) && (t.Year % 100 != 0)) || (t.Year % 400 == 0)))
             days++;
@@ -3227,15 +3245,21 @@ booter_load_tu102_direct(UINT64 wprMetaPhys, UINT64 ucodePhys,
     data = mmio_read32(SEC2_RESET_PLM_REG);
     Print(L"tu102 v62:   reset_plm=0x%08x (cyridd 期望 0xff)\n", data);
 
+    /* attempts hoisted out of the #ifdef (efi-misc hunt): both branches
+     * opened the loop body and shared one closing brace, so the raw-count
+     * check_braces gate sat permanently at depth+1 — a REAL imbalance was
+     * indistinguishable. Same behavior; the A-only band also stops
+     * printing "attempt 1/2" there. */
+    UINTN attempts = 2;
 #ifdef U40X_A_ONLY
-    for (attempt = 0; attempt < 1; attempt++) {   /* never engine-reset here */
-#else
-    for (attempt = 0; attempt < 2; attempt++) {
+    attempts = 1;   /* never engine-reset here */
 #endif
+    for (attempt = 0; attempt < attempts; attempt++) {
         BOOLEAN bReset = (attempt == 1);
         UINT32 rbNs = 0, rbSec = 0;
 
-        Print(L"\n--- tu102 attempt %d/%d: %s ---\n", (INTN)attempt + 1, 2,
+        Print(L"\n--- tu102 attempt %d/%d: %s ---\n", (INTN)attempt + 1,
+              (INTN)attempts,
               bReset ? L"engine-reset" : L"no-reset (driver-style)");
         Print(L"[tick] tu102 attempt begins @ +%d s since EFI entry\n",
               (INTN)u40x_elapsed_s());
@@ -6117,8 +6141,16 @@ static void u40x_iommu_probe(EFI_HANDLE IH)
                 break;
             if (type == 0x10u || type == 0x11u || type == 0x12u ||
                 type == 0x40u || type == 0x48u) {
-                UINT64 win = mmio + capPtr;
-                if (win && win < 0xF0000000ull) {
+                /* capPtr is a CONFIG-space capability pointer — diagnostic
+                 * only. The IOMMU Control register sits at fixed MMIO base
+                 * + 0x18 (bit0 = IommuEn); the first version added capPtr
+                 * to the base, so it read/cleared a bystander word, while
+                 * the <0xF0000000 bound rejected typical AMD bases
+                 * (0xfeb8xxxx region) and left the real IommuEn untouched
+                 * (external bug hunt #7). Bound now: any 4G-below page
+                 * with room for the ctrl register. */
+                UINT64 win = mmio;
+                if (win >= 0x1000ull && win + 0x20ull <= 0x100000000ull) {
                     ctrl = *(volatile UINT64 *)((UINTN)win + 0x18);
                     Print(L"[iommu] IVHD%u type=0x%02x dev=%04x mmio=0x%lx+cap=0x%x ctrl=0x%016lx IommuEn=%u DevTab.V=%u\n",
                           (INTN)n, (INTN)type, (INTN)devId, mmio,
@@ -6502,11 +6534,22 @@ u40x_rebar_try(UINT64 want, UINT32 selector)
     rebar_wr(0x18, 0xFFFFFFFFU);
     rlo = rebar_rd(0x14);
     rhi = rebar_rd(0x18);
-    if (rlo != 0xFFFFFFFCU || rhi != (UINT32)((want - 1) >> 32)) {
-        Print(L"[rebar] size probe 0x%08x/0x%08x (want FFFFFFFC/%08x)"
-              L" — revert\n", rlo, rhi, (UINT32)((want - 1) >> 32));
-        u40x_rebar_revert(cfg, cya, cmd, b1lo, b1hi);
-        return;
+    /* Spec sizing read-back returns the MASK ~(want-1) with the BAR's
+     * fixed low bits preserved — not base halves. The first version
+     * expected rlo==0xFFFFFFFC / rhi==(want-1)>>32, values that can
+     * never appear: every resize reverted and ReBAR was effectively
+     * dead code (2026-12-06 external audit). want=16GiB -> lo 0x0000000C
+     * / hi 0xFFFFFFFC; want=32GiB -> lo 0x0000000C / hi 0xFFFFFFF8. */
+    {
+        UINT32 exp_lo = ((UINT32)~(want - 1) & 0xFFFFFFF0U) | (b1lo & 0xFU);
+        UINT32 exp_hi = (UINT32)~((want - 1) >> 32);
+
+        if (rlo != exp_lo || rhi != exp_hi) {
+            Print(L"[rebar] size probe 0x%08x/0x%08x (want %08x/%08x)"
+                  L" — revert\n", rlo, rhi, exp_lo, exp_hi);
+            u40x_rebar_revert(cfg, cya, cmd, b1lo, b1hi);
+            return;
+        }
     }
     rebar_wr(0x14, (UINT32)cand | 0xCU);
     rebar_wr(0x18, (UINT32)(cand >> 32));
@@ -6537,6 +6580,7 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 {
     EFI_STATUS Status = EFI_SUCCESS;
     BOOLEAN returnToGrub;
+    BOOLEAN ran_tx = FALSE;   /* unlock transaction started (post early-refusals) */
     UINT64 v67Phys = 0, v67LowPhys = 0;
     UINT64 ucodePhys = 0, blPhys = 0;
     UINT64 radixPhys = 0, radixTabPhys = 0, radixSize = 0;
@@ -6674,6 +6718,10 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     Print(L"[2c] prom-gate: PASS\n");
     Print(L"[2c] detect-fb-size: begin\n");
 #endif
+    /* Everything above this line promised "chainload untouched" on refusal;
+     * from here on the transaction mutates, and so may the best-effort
+     * ReBAR at done: (external bug hunt #9). */
+    ran_tx = TRUE;
     /* Detect the card SKU from the WPR2 the VBIOS POST latched (10 GiB vs 20 GiB).
      * Must happen before any code path that consumes g_fbSize / g_frtsOffset
      * (build_wpr_meta below, fwsec_boot_gsp_50hx in step [8b]). Cold POST with
@@ -7140,7 +7188,9 @@ done:
     dump_regs(L"[v55 final]");
     /* ---------- [11] best-effort ReBAR (BAR1); reverts on any failed
      * check — see u40x_rebar_try ---------- */
-    if (u40x_rebar32(ImageHandle)) {
+    if (!ran_tx) {
+        Print(L"[rebar] skipped — refusal path (untouched promise)\n");
+    } else if (u40x_rebar32(ImageHandle)) {
         Print(L"[rebar] rebar=32g: attempting 32 GiB BAR1 (issue #47)\n");
         u40x_rebar_try(0x800000000ULL, 9U);
     } else {

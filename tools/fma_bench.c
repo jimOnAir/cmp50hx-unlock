@@ -83,8 +83,16 @@ int main(int argc, char **argv) {
 
     double flops = (double)items * iters * 8.0 * 2.0; /* 8 FMA * 2 flop */
     for (int run = 0; run < 3; run++) {
-        cl_event ev;
+        cl_event ev = NULL;
+        /* enqueue status was ignored and ev left uninitialized: a rejected
+         * enqueue (e.g. FMA_ITEMS vs local-size 256) meant waiting on a
+         * garbage handle (efi-misc hunt, medium). */
         err = clEnqueueNDRangeKernel(q, k, 1, NULL, &items, &(size_t){256}, 0, NULL, &ev);
+        if (err != CL_SUCCESS) {
+            fprintf(stderr, "enqueue: %d (FMA_ITEMS=%zu; use a multiple of local size 256)\n",
+                    err, items);
+            return 1;
+        }
         clWaitForEvents(1, &ev);
         cl_ulong t0, t1;
         clGetEventInfo(ev, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof err, &err, NULL);

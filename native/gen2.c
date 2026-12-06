@@ -201,7 +201,12 @@ static policy_result_t apply_policy(const char *bdf) {
         result = POLICY_GATE_CLOSED;   /* driver still booting; gate opens ~5 s in */
         goto out;
     }
-    if (gpu_max_speed(bdf) >= 2) {
+    /* Keyed on LNKCTL2.TLS — the programmed target — NOT on LNKCAP.SLS:
+     * capability is latched and lies (advises Gen2 even after GSP reverted
+     * the policy), which made every post-revert card skip the write and
+     * time out (2026-12-06 external bug hunt; matches gen2-kick's own
+     * post-bind ordering lesson). */
+    if (gpu_tls(bdf) >= 2) {
         result = POLICY_ALREADY;
         goto out;
     }
@@ -345,7 +350,7 @@ int gen2_main(int argc, char **argv) {
                     }
                     break;
                 case POLICY_ALREADY:
-                    log_msg("%s: ALREADY cap>=2 (target %d)", bdf,
+                    log_msg("%s: ALREADY tls>=2 (cap %d)", bdf,
                             gpu_max_speed(bdf));
                     break;
                 case POLICY_ADOPTED:

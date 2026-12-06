@@ -13,7 +13,10 @@ export DEBIAN_FRONTEND=noninteractive
 echo "== deps"
 apt-get update -qq >/dev/null 2>&1
 apt-get install -y -qq dkms build-essential patch kmod pciutils python3 mokutil efibootmgr initramfs-tools linux-headers-generic >/dev/null 2>&1
-ok "deps present (kernel $K)"
+for c in dkms lsinitramfs efibootmgr mokutil kmod; do
+  command -v "$c" >/dev/null 2>&1 || bad "dependency missing after install: $c"
+done
+(( FAILED == 0 )) && ok "deps present (kernel $K)" || { echo "RESULT: VAGRANT_REMOVAL_RED (deps)"; exit 1; }
 
 echo "== install deb under test (uploaded by Vagrantfile as to-install.deb)"
 dpkg -i /home/vagrant/to-install.deb >/tmp/inst.log 2>&1
@@ -39,6 +42,9 @@ EOG
 EOF
 chmod +x /etc/grub.d/40_custom_unlock_fallback
 grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1 || true
+# Positive control (hunt: test-harness): the post-purge check is negative-only,
+# so without proof the entry was ever planted it passes vacuously.
+grep -q "cmp unlock fallback" /boot/grub/grub.cfg && ok "grub fallback entry planted (positive control)" || bad "grub-mkconfig did not plant the fallback entry"
 
 echo "== remove (dkms teardown)"
 apt-get remove -y cmp50hx-unlock >/tmp/remove.log 2>&1
@@ -80,7 +86,11 @@ surv=$(ls /etc/systemd/system/ /etc/systemd/system/*.wants/ 2>/dev/null | grep -
 surv=$(ls -d /var/lib/dkms/* 2>/dev/null | grep -E "cmp50hx|nvidia|gpu-unlock" || true)
 [[ -z "$surv" ]] && ok "no cmp*/nvidia/gpu-unlock dkms trees" || bad "dkms survivors: $surv"
 if [[ -e "/boot/initrd.img-${K}" ]]; then
-  lsinitramfs "/boot/initrd.img-${K}" 2>/dev/null | grep -q "updates/dkms/nvidia" && bad "nvidia module still baked in /boot/initrd.img-${K}" || ok "regenerated initrd carries no nvidia module"
+  if iram="$(lsinitramfs "/boot/initrd.img-${K}" 2>/dev/null)"; then
+    grep -q "updates/dkms/nvidia" <<<"$iram" && bad "nvidia module still baked in /boot/initrd.img-${K}" || ok "regenerated initrd carries no nvidia module"
+  else
+    bad "lsinitramfs failed on initrd.img-${K} — content unchecked, cannot PASS this leg"
+  fi
 else
   ok "no initrd for ${K} (skip initrd content check)"
 fi

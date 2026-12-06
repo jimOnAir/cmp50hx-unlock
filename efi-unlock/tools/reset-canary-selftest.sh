@@ -517,9 +517,11 @@ else fail "call-site structure gates"
 fi
 
 # ==================== 4. syntax gates ====================
-bash -n "$CLAIM"    && pass "bash -n cmp90hx-claim.sh"
-bash -n "$COLLECT"  && pass "bash -n cmp50hx-collect.sh"
-bash -n "${BASH_SOURCE[0]}" && pass "bash -n reset-canary-selftest.sh"
+# `bash -n X && pass` is errexit-exempt: a syntax failure silenced the gate
+# entirely (no pass AND no fail — hunt: test-harness module). Full if/else.
+if bash -n "$CLAIM"; then pass "bash -n cmp90hx-claim.sh"; else fail "bash -n cmp90hx-claim.sh"; fi
+if bash -n "$COLLECT"; then pass "bash -n cmp50hx-collect.sh"; else fail "bash -n cmp50hx-collect.sh"; fi
+if bash -n "${BASH_SOURCE[0]}"; then pass "bash -n reset-canary-selftest.sh"; else fail "bash -n reset-canary-selftest.sh"; fi
 
 if [ "$fails" -gt 0 ]; then echo "reset-canary-selftest: $fails FAILURES"; exit 1; fi
 echo "reset-canary-selftest: canary matrix + call-site gates green"

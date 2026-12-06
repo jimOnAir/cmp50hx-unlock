@@ -76,9 +76,11 @@ done
 # (kbuild ignores EXTRA_CFLAGS), so the product build asserts it here.
 grep -Eq '^\./usr/src/gpu-unlock-claim-[0-9.]+/dkms\.conf$' <<<"${fsys}" \
     || { printf 'missing gpu-unlock-claim DKMS tree\n' >&2; exit 1; }
-dpkg-deb --fsys-tarfile "${deb}" \
-    | tar -xO --wildcards './usr/src/gpu-unlock-claim-*/Kbuild' 2>/dev/null \
-    | grep -q -- '-DGU_CMP90HX_T09' \
+_claim_kbuild="$(dpkg-deb --fsys-tarfile "${deb}" | tar -xO --wildcards './usr/src/gpu-unlock-claim-*/Kbuild' 2>/dev/null || true)"
+# grep -q in a live pipeline closes early -> upstream SIGPIPE -> pipefail
+# turns a PRESENT file into "missing" (the shape this file's own comments
+# ban; recurred here — hunt: test-harness). Pre-capture instead.
+grep -q -- '-DGU_CMP90HX_T09' <<<"${_claim_kbuild}" \
     || { printf 'claim Kbuild does not pin -DGU_CMP90HX_T09\n' >&2; exit 1; }
 
 # gpu-unlock-peek (gtuu-mining ticket 10): the read-only diagnostic sibling
@@ -113,8 +115,11 @@ grep -aq "50HX-UNLOCK-TX-1" "${_efibin}" \
 # packaged binary itself (field-proven-hash self-consistency).
 dpkg-deb --fsys-tarfile "${deb}" | tar -xO ./opt/cmp50hx-unlock/efi/SOURCE-MANIFEST.sha256 > "${_efibin}.m" \
     || { printf 'SOURCE-MANIFEST.sha256 missing from payload\n' >&2; exit 1; }
-grep -Eq '^([0-9a-f]{64}  [^ /]+\n)+$' "${_efibin}.m" \
-    || { printf 'SOURCE-MANIFEST.sha256 malformed (want: 64-hex + two spaces + name per line)\n' >&2; exit 1; }
+# `\n` inside grep -E is a literal 'n' — the check only worked because every
+# manifest name ends in 'n' (.bin/.EFI...); real all-lines check instead
+# (hunt: test-harness, low).
+grep -vEq '^[0-9a-f]{64}  [^ /]+$' "${_efibin}.m" \
+    && { printf 'SOURCE-MANIFEST.sha256 malformed (want: 64-hex + two spaces + name per line)\n' >&2; exit 1; }
 grep -c . "${_efibin}.m" | grep -qx 10 \
     || { printf 'SOURCE-MANIFEST.sha256 should pin 10 assets, has %s\n' "$(grep -c . "${_efibin}.m")" >&2; exit 1; }
 dpkg-deb --fsys-tarfile "${deb}" | tar -xO ./opt/cmp50hx-unlock/efi/NOTICE-ASSETS.md | grep -q "P22 zero badge" \
@@ -131,10 +136,9 @@ while IFS= read -r unit; do
     ! grep -Eq 'gpu_peek|gpu-unlock-peek|cmp-peek' <<<"${body}" \
         || { printf '%s references the peek diagnostic (nothing in the boot flow may ever load it)\n' "${unit}" >&2; exit 1; }
 done < <(grep -E '^\./lib/systemd/system/' <<<"${fsys}")
-dpkg-deb -c "${deb}" | grep '^\-rwxr-xr-x' | grep -q './usr/local/sbin/cmp-peek$' \
+grep -q './usr/local/sbin/cmp-peek$' <<<"$(dpkg-deb -c "${deb}" | grep '^\-rwxr-xr-x')" \
     || { printf '/usr/local/sbin/cmp-peek missing or not executable\n' >&2; exit 1; }
-dpkg-deb --fsys-tarfile "${deb}" | tar -xO ./usr/local/sbin/cmp-peek \
-    | grep -qF -- '--help' \
+grep -qF -- '--help' <<<"$(dpkg-deb --fsys-tarfile "${deb}" | tar -xO ./usr/local/sbin/cmp-peek)" \
     || { printf 'cmp-peek lacks a --help path\n' >&2; exit 1; }
 
 # claim window is package-owned (modules-late-610 ticket 02): every

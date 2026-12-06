@@ -317,11 +317,15 @@ int main(void)
 	{
 		int idx = -1;
 
-		ck("S11a x2_pick wants 256 from {4,16,64,256}=0x55 -> idx6 (2^(20+28)B)",
+		/* kernel encoding: bit N <=> 2^N MiB — 0x55 = {1,4,16,64}M,
+		 * 0x15 = {1,4,16}M (expectations re-derived after the
+		 * 2026-12-06 off-by-two fix; S11a value unchanged, its old
+		 * label encoded the buggy world). */
+		ck("S11a x2_pick wants 256 from bits{0,2,4,6}={1,4,16,64}M -> idx6 (64M largest <=256)",
 		   x2_pick_size(0x55, 256, &idx) == 0 && idx == 6);
 		idx = -1;
-		ck("S11b non-pow2 want 50 picks largest <= -> idx2 (16M, 64>50)",
-		   x2_pick_size(0x15, 50, &idx) == 0 && idx == 2);
+		ck("S11b non-pow2 want 50 picks largest <= -> idx4 (16M, 64M>50)",
+		   x2_pick_size(0x15, 50, &idx) == 0 && idx == 4);
 		ck("S11c want below 4 MiB floor -> -EINVAL",
 		   x2_pick_size(0x15, 2, &idx) == -EINVAL);
 		ck("S11d capability offers nothing <= want -> -EOPNOTSUPP",
@@ -333,9 +337,9 @@ int main(void)
 	x2_aperture = true; x2_size_mb = 256;
 	ret = gpu_unlock_x2_claim(&w);
 	ck("S12a claim returns 0", ret == 0 && w.x2_claimed);
-	ck("S12b sequence rel -> rsz1:6 -> req",
+	ck("S12b sequence rel -> rsz1:8 -> req",
 	   fix_seq_n == 3 && !strcmp(fix_seq[0], "rel") &&
-	   !strcmp(fix_seq[1], "rsz1:6") && !strcmp(fix_seq[2], "req"));
+	   !strcmp(fix_seq[1], "rsz1:8") && !strcmp(fix_seq[2], "req"));
 	ck("S12c BAR1 now 256 MiB and busy",
 	   pci_resource_len(&fx_pdev, 1) == 256u << 20 &&
 	   (fx_pdev.resource[1].flags & IORESOURCE_BUSY));
@@ -346,8 +350,8 @@ int main(void)
 	k_x2_req_busy = 1;
 	ret = gpu_unlock_x2_claim(&w);
 	ck("S13a refused with -EBUSY, not claimed", ret == -EBUSY && !w.x2_claimed);
-	ck("S13b rollback sequence rel,rsz1:6,req,rsz1:2",
-	   fix_seq_n == 4 && !strcmp(fix_seq[3], "rsz1:2"));
+	ck("S13b rollback sequence rel,rsz1:8,req,rsz1:4 (16 MiB = bit 4)",
+	   fix_seq_n == 4 && !strcmp(fix_seq[3], "rsz1:4"));
 	ck("S13c BAR1 back to 16 MiB after rollback",
 	   pci_resource_len(&fx_pdev, 1) == 16u << 20);
 	ck("S13d refusal named in log", log_has("x2: BAR1 window claim refused"));
@@ -372,19 +376,19 @@ int main(void)
 
 	/* ---- S16: capability tops out below want -> largest <=, no refusal ---- */
 	claim_ready(&w);
-	fix_rebar_sizes = 0x05;                    /* 4 MiB and 16 MiB only */
+	fix_rebar_sizes = 0x14;                    /* 4 MiB and 16 MiB only (bits 2,4) */
 	ret = gpu_unlock_x2_claim(&w);
-	ck("S16a claims at 16 MiB (idx2) instead of refusing",
-	   ret == 0 && fix_seq_n == 3 && !strcmp(fix_seq[1], "rsz1:2") &&
+	ck("S16a claims at 16 MiB (idx4) instead of refusing",
+	   ret == 0 && fix_seq_n == 3 && !strcmp(fix_seq[1], "rsz1:4") &&
 	   pci_resource_len(&fx_pdev, 1) == 16u << 20);
-	fix_rebar_sizes = 0x15;
+	fix_rebar_sizes = 0x155;                 /* back to the shim default */
 
 	/* ---- S17: resize failure leaves the BAR as it was ---- */
 	claim_ready(&w);
 	k_x2_resize_fail = 1;
 	ret = gpu_unlock_x2_claim(&w);
 	ck("S17a -EIO, no request attempted",
-	   ret == -EIO && fix_seq_n == 2 && !strcmp(fix_seq[1], "rsz1:6") &&
+	   ret == -EIO && fix_seq_n == 2 && !strcmp(fix_seq[1], "rsz1:8") &&
 	   !(fx_pdev.resource[1].flags & IORESOURCE_BUSY));
 	ck("S17b named skip", log_has("resize to 256 MiB failed"));
 	k_x2_resize_fail = 0;
@@ -597,8 +601,12 @@ int main(void)
 			ret = gpu_unlock_610_load_shared(&gd, &sh);
 			ck("S24d production load_shared accepts the real assets",
 			   ret == 0);
-			if (ret)
-				dump_ring("S24d load_shared failed");
+			if (ret) {
+				char dbg[64];
+				snprintf(dbg, sizeof dbg,
+					 "S24d load_shared failed ret=%d", ret);
+				dump_ring(dbg);
+			}
 			log_clear();
 			ret = gpu_unlock_610_unlock(&gd, &sh, false);
 			ck("S24e flow ran (positive needle: recipe selection line)",

@@ -95,9 +95,12 @@ void writel(u32 val, void __iomem *p)
 void *kzalloc(size_t n, int flags)
 {
 	(void)flags;
-	if (k_fail_alloc_at >= 0 && k_alloc_calls++ == k_fail_alloc_at)
+	/* One increment per call (external bug hunt #15): the old form
+	 * incremented in the short-circuit condition AND again after it, so
+	 * armed calls advanced the counter by 2 — odd injection points never
+	 * fired and even ones hit the wrong allocation. */
+	if (k_fail_alloc_at >= 0 && k_alloc_calls++ == (unsigned long)k_fail_alloc_at)
 		return NULL;
-	k_alloc_calls++;
 	return calloc(1, n);
 }
 
@@ -232,7 +235,7 @@ int fix_seq_has(const char *code)
 u64 pci_rebar_get_possible_sizes(struct pci_dev *p, int bar) { (void)p; (void)bar; return fix_rebar_sizes; }
 int pci_resize_resource(struct pci_dev *p, int bar, int size)  /* 6.8-era 3-arg */
 {
-	resource_size_t newlen = (resource_size_t)SZ_4M << size;
+	resource_size_t newlen = (resource_size_t)SZ_1M << size; /* kernel: 2^N MiB */
 
 	snprintf(fix_seq[fix_seq_n % 64], sizeof fix_seq[0], "rsz%d:%d", bar, size);
 	fix_seq_n++;
@@ -294,7 +297,8 @@ void fix_reset(void)
 	k_flr_identity_gone = 0; k_cmd_allf = 0; k_flr_wedge = 0; k_bme_stuck_off = 0; vms = 0; dma_live = 0;
 	k_x2_req_busy = 0; k_x2_resize_fail = 0; fix_aperture_rm_n = 0;
 	fix_seq_n = 0;
-	fix_rebar_sizes = (1u << 0) | (1u << 2) | (1u << 4) | (1u << 6); /* 4,16,64,256 MiB */
+	/* kernel encoding: bit N <-> size 2^N MiB — this set is 4,16,64,256 MiB */
+	fix_rebar_sizes = (1u << 2) | (1u << 4) | (1u << 6) | (1u << 8);
 	log_clear();
 	fix_cfg[0] = 0x1e0910deu;                    /* vendor/device */
 	fix_cfg[PCI_COMMAND >> 2] = 0x0000;          /* MSE off, BME off */

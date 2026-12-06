@@ -39,7 +39,15 @@ set -Eeuo pipefail
 # both files live in one tree.
 DRIVER_VERSION_FALLBACK="610.57.04"
 NVIDIA_RUN_SHA256_FALLBACK="b2e935c66b83bb00c0c857bc8e0ee0fd52de9286b40c9cc1eec29a7ce7eb116d"
-_install_dir_candidate="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-/.}")" 2>/dev/null && pwd || true)"
+# Only trust the beside-the-script lookup when the script file really
+# exists: under `curl | bash` BASH_SOURCE[0] is "bash", dirname gives ".",
+# and the candidate silently becomes CWD — an attacker-adjacent
+# driver-pin.env (+build.sh) in root's CWD could then override the pin
+# (2026-12-06 external bug hunt).
+_install_dir_candidate=""
+if [[ -f "${BASH_SOURCE[0]:-}" ]]; then
+    _install_dir_candidate="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+fi
 if [[ -n "${_install_dir_candidate}" && -f "${_install_dir_candidate}/driver-pin.env" \
       && -f "${_install_dir_candidate}/build.sh" ]]; then
     # shellcheck source=driver-pin.env

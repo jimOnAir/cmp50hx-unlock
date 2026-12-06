@@ -39,7 +39,9 @@ def setpci(bdf, reg, val=None):
 
 
 def speed_str(v):
-    s = {1: "2.5GT/s", 2: "5GT/s", 3: "8GT/s"}.get(v, f"?{v:x}")
+    # mask the speed field (efi-misc hunt, low): callers pass the full
+    # LNKSTA word, so the dict never hit and every line printed "?f1..."
+    s = {1: "2.5GT/s", 2: "5GT/s", 3: "8GT/s"}.get(v & 0xF, f"?{(v & 0xF):x}")
     return f"{s} width=x{((v >> 4) & 0x3F) + 1} raw=0x{v:04x}"
 
 

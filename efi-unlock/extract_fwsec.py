@@ -79,7 +79,10 @@ def find_bit_header(rom, size):
             and struct.unpack_from("<I", rom, addr + 2)[0] == BIT_HEADER_SIG
         ):
             header_size = rom[addr + 8]
-            if header_size and sum(rom[addr : addr + header_size]) & 0xFF == 0:
+            # header must fit inside the ROM (efi-misc hunt, low): without
+            # this a near-tail hit validates on a truncated header slice.
+            if header_size and addr + header_size <= size and \
+                    sum(rom[addr : addr + header_size]) & 0xFF == 0:
                 return addr
     raise ValueError("BIT header not found")
 
@@ -87,15 +90,30 @@ def find_bit_header(rom, size):
 def falcon_data_ptr(rom, bit_addr):
     header_size = rom[bit_addr + 8]
     token_size = rom[bit_addr + 9]
-    entries = struct.unpack_from("<H", rom, bit_addr + 10)[0]
+    # TokenEntries is ONE byte (efi-misc hunt, medium): as <H this read the
+    # following byte as the high half (0x4512 = 17682 instead of 18 on the
+    # cached ROM) and walked ~106 KiB of garbage, with bogus-token matches a
+    # live risk. The faithful parser tools/parse-prom-fwsec.py:132 uses r8.
+    entries = rom[bit_addr + 10]
     for i in range(entries):
         tok = bit_addr + header_size + i * token_size
+        if tok + token_size > len(rom):
+            break
         if (
             rom[tok] == BIT_TOKEN_FALCON_DATA
             and rom[tok + 1] == 2
             and struct.unpack_from("<H", rom, tok + 2)[0] >= 4
         ):
-            return struct.unpack_from("<I", rom, struct.unpack_from("<H", rom, tok + 4)[0])[0]
+            # DataPtr width follows the token stride (efi-misc hunt, medium):
+            # stride-8 tokens carry a u32 pointer; reading <H truncates it
+            # (parse-prom-fwsec.py:143 parity).
+            data_ptr_off = struct.unpack_from(
+                "<I" if token_size >= 8 else "<H", rom, tok + 4)[0]
+            # recheck nit: a bogus/truncated pointer must fall through to the
+            # clean "token not found" ValueError, not raise struct.error
+            if data_ptr_off + 4 > len(rom):
+                continue
+            return struct.unpack_from("<I", rom, data_ptr_off)[0]
     raise ValueError("FALCON_DATA v2 token not found")
 
 

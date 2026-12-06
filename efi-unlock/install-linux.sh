@@ -171,7 +171,10 @@ NEWID="$(efibootmgr -c -d "$ESP_DISK" -p "$ESP_PARTNUM" \
 [[ -n "$NEWID" ]] || die "efibootmgr failed to create the entry"
 
 # order: unlock first, then everything else in current order
-REST="$(efibootmgr | sed -nE 's/^BootOrder: //p' | tr ',' ' ' | tr ' ' '\n' | grep -v "^$NEWID$" | tr '\n' ',' | sed 's/,$//')"
+# `|| true` on grep -v ONLY: it exits 1 when it filters every line (single-entry
+# or reset NVRAM), which under set -e + pipefail aborted the install right after
+# the entry was created (hunt: test-harness). Upstream/`tr`/`sed` failures stay fatal.
+REST="$(efibootmgr | sed -nE 's/^BootOrder: //p' | tr ',' ' ' | tr ' ' '\n' | { grep -v "^$NEWID$" || true; } | tr '\n' ',' | sed 's/,$//')"
 efibootmgr -q -o "$NEWID,$REST" || say "WARNING: efibootmgr failed to write BootOrder"
 # Read back: some firmware re-asserts its own order or drops NVRAM writes
 # (observed 2026-10-28: after a package install BootOrder came up with the

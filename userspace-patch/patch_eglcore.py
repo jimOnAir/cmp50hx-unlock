@@ -52,7 +52,11 @@ def patch(input_path: Path, output_path: Path, argument: int) -> list[int]:
     for offset in matches:
         result[offset : offset + len(PATTERN)] = replacement
 
-    if find_matches(result):
+    # argument 0xf0 IS the embedded constant (efi-misc hunt, low): the
+    # replacement equals PATTERN, so the sanity check false-failed on a
+    # perfectly legal no-op-arg patch. Only demand disappearance when the
+    # replacement actually differs from the original pattern.
+    if replacement != PATTERN and find_matches(result):
         raise ValueError("original command remains after patch")
 
     try:

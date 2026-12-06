@@ -306,7 +306,7 @@ static void explain_cards(void) {
     static const char dir[] = "/sys/bus/pci/devices";
     DIR *d = opendir(dir);
     struct dirent *ent;
-    char nvml_buses[8][16];
+    char nvml_buses[8][16] = { { 0 } }; /* collect fills <8; consumer scans all 8 (hunt: stack over-read) */
     int bad = 0;
     int found = 0;
 
