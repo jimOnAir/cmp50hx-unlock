@@ -32,7 +32,9 @@
 #include <stdint.h>
 #include "cmp50hx_regs.h"
 
-#define FEAT_IS_BADF(v) (((v) & 0xFFFF0000u) == 0xBADF0000u)
+/* predicate home is common/cmp50hx_regs.h (shared with booter_mailbox.h);
+ * this alias keeps the FEAT-ontology vocabulary */
+#define FEAT_IS_BADF(v) CMP50_IS_BADF(v)
 
 /* Selector truth from the two speed-override registers alone. */
 typedef enum {

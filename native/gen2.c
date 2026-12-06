@@ -54,6 +54,11 @@
 #define PCI_EXP_LNKCAP 0x0c  /* Link Capabilities (32-bit): low nibble = max speed */
 #define PCI_EXP_LNKCTL 0x10  /* Link Control (16-bit): bit 5 = Retrain Link */
 #define PCI_EXP_LNKCTL2 0x30 /* Link Control 2 (16-bit): low nibble = target speed */
+#define LNKSPD_CODE_MASK  0xf    /* speed code nibble: LNKCAP.SLS / LNKCTL2.TLS */
+#define PCI_EXP_LNKCTL_RL 0x20   /* Retrain Link (bit 5) — kick names this via
+                                  * <linux/pci_regs.h>; single-TU dialect here */
+#define PCI_CAP_FIRST     0x40   /* first capability offset in config space */
+#define PCI_CAP_MAX_HOPS  48
 
 static void log_msg(const char *fmt, ...) {
     va_list ap;
@@ -116,7 +121,7 @@ static int cap_exp(int cf) {
     if (cfg_read(cf, PCI_CAP_LIST, &ptr, 1) != 0) {
         return -1;
     }
-    for (int hops = 0; hops < 48 && ptr >= 0x40; ++hops) {
+    for (int hops = 0; hops < PCI_CAP_MAX_HOPS && ptr >= PCI_CAP_FIRST; ++hops) {
         unsigned char id = 0, next = 0;
         if (cfg_read(cf, ptr, &id, 1) != 0 ||
             cfg_read(cf, (off_t)ptr + 1, &next, 1) != 0) {
@@ -144,7 +149,7 @@ static int gpu_tls(const char *bdf) {
         return -1;
     }
     close(cf);
-    tls = ctl2 & 0xf;
+    tls = ctl2 & LNKSPD_CODE_MASK;
     return tls;
 }
 
@@ -162,7 +167,7 @@ static int gpu_max_speed(const char *bdf) {
         return -1;
     }
     close(cf);
-    spd = (int)(cap & 0xf);
+    spd = (int)(cap & LNKSPD_CODE_MASK);
     return spd;
 }
 
@@ -184,14 +189,15 @@ static policy_result_t apply_policy(const char *bdf) {
     if (fd < 0) {
         return POLICY_FAILED;
     }
-    map = mmap(NULL, 0x90000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    map = mmap(NULL, CMP50_BAR0_PRIV_WINDOW, PROT_READ | PROT_WRITE,
+                 MAP_SHARED, fd, 0);
     close(fd);
     if (map == MAP_FAILED) {
         return POLICY_FAILED;
     }
     bar = (volatile uint32_t *)map;
 
-    if (bar[CMP50_REG_PCIE_XP3G_PLM0 / 4] != 0xFFFFFFFFu) {
+    if (bar[CMP50_REG_PCIE_XP3G_PLM0 / 4] != CMP50_VAL_PLM_OPEN) {
         result = POLICY_GATE_CLOSED;   /* driver still booting; gate opens ~5 s in */
         goto out;
     }
@@ -216,7 +222,7 @@ static policy_result_t apply_policy(const char *bdf) {
     bar[GEN2_KICK_ADDR / 4] = GEN2_KICK_VALUE;   /* one-shot adoption */
     result = POLICY_ADOPTED;
 out:
-    munmap(map, 0x90000);
+    munmap(map, CMP50_BAR0_PRIV_WINDOW);
     return result;
 }
 
@@ -253,11 +259,11 @@ static void retrain(const char *upstream, int target) {
     off = cap_exp(cf);
     if (off >= 0) {
         if (cfg_read(cf, off + PCI_EXP_LNKCTL2, &ctl2, 2) == 0) {
-            ctl2 = (unsigned short)((ctl2 & ~0xfu) | (unsigned)target);
+            ctl2 = (unsigned short)((ctl2 & ~LNKSPD_CODE_MASK) | (unsigned)target);
             cfg_write(cf, off + PCI_EXP_LNKCTL2, &ctl2, 2);
         }
         if (cfg_read(cf, off + PCI_EXP_LNKCTL, &ctl, 2) == 0) {
-            ctl = (unsigned short)(ctl | 0x20u);   /* Retrain Link */
+            ctl = (unsigned short)(ctl | PCI_EXP_LNKCTL_RL);
             cfg_write(cf, off + PCI_EXP_LNKCTL, &ctl, 2);
         }
     }
@@ -276,12 +282,12 @@ static int collect_cards(char names[][13], int max) {
     while ((ent = readdir(d)) != NULL && count < max) {
         snprintf(path, sizeof path, "%s/%s/vendor", dir, ent->d_name);
         if (read_sysfs_str(path, value, sizeof value) != 0 ||
-            strcmp(value, "0x10de") != 0) {
+            strcmp(value, CMP50_PCI_VENDOR_STR) != 0) {
             continue;
         }
         snprintf(path, sizeof path, "%s/%s/device", dir, ent->d_name);
         if (read_sysfs_str(path, value, sizeof value) != 0 ||
-            strcmp(value, "0x1e09") != 0) {
+            strcmp(value, CMP50_PCI_DEVICE_STR) != 0) {
             continue;
         }
         size_t name_len = strlen(ent->d_name);

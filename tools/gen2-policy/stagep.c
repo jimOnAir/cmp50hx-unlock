@@ -327,7 +327,6 @@ static int cmd_check_patch(const char *path)
 	for (i = 0; i < GEN2_POLICY_COUNT; i++) {
 		const struct gen2_word *w = &gen2_policy_words[i];
 		size_t hits = 0, k;
-		char pat[32];
 
 		if (!(w->contexts & GEN2_CTX_PATCH))
 			continue;
@@ -342,9 +341,37 @@ static int cmd_check_patch(const char *path)
 				hits++;
 			k = (size_t)(end - buf);
 		}
-		(void)pat;
 		EXPECT(hits > 0, "patch lineage: %s (0x%x) present x%zu in %s",
 		       w->name, w->addr, hits, path);
+	}
+
+	/* The kick is consumer sequencing (module I5: never a policy row),
+	 * but it is still lineage: patch-04 must keep `writel(6, 0x8872c)`
+	 * under policy_ok — our GEN2_KICK_VALUE/GATE poll mirror it. */
+	{
+		int has_kick6 = 0, has_gate_poll = 0;
+		size_t m;
+		char kick_pat[48], gate_pat[64];
+
+		/* Expected spellings composed from the MODULE values: drift
+		 * on either side moves the pattern, not just the printf —
+		 * the tie is bidirectional (audit F7). */
+		snprintf(kick_pat, sizeof kick_pat, "writel(%uU, bar0 + 0x%x)",
+			 (unsigned)GEN2_KICK_VALUE, (unsigned)GEN2_KICK_ADDR);
+		snprintf(gate_pat, sizeof gate_pat,
+			 "readl(bar0 + 0x%x) == 0x%X",
+			 (unsigned)GEN2_GATE_ADDR,
+			 (unsigned)gen2_policy_words[0].set);
+		for (m = 0; m < n; m++) {
+			if (!strncmp(buf + m, kick_pat, strlen(kick_pat)))
+				has_kick6 = 1;
+			if (!strncmp(buf + m, gate_pat, strlen(gate_pat)))
+				has_gate_poll = 1;
+		}
+		EXPECT(has_kick6, "patch lineage: kick writel(6U, 0x8872c) present "
+		       "(mirrors GEN2_KICK_VALUE=%u)", GEN2_KICK_VALUE);
+		EXPECT(has_gate_poll, "patch lineage: gate-open poll on 0x8e1b0 present "
+		       "(mirrors gate_open_check precondition)");
 	}
 	free(buf);
 	return fails ? 1 : 0;

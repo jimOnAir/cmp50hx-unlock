@@ -34,7 +34,30 @@
 #define CMP50_REG_PCIE_CYA0         0x0008C2C0UL
 #define CMP50_REG_PCIE_XP3G_OVR0    0x0008E110UL
 #define CMP50_REG_PCIE_XP3G_VAL0    0x0008E120UL
+/* 50HX PCI identity — the one home; numeric + sysfs-file spelling of the
+ * same two numbers (consumers: EFI find-gpu numeric match, gen2-kick
+ * numeric scan, native sysfs-string compare — no raw 10de/1e09 left). */
+#define CMP50_PCI_VENDOR_ID       0x10deU
+#define CMP50_PCI_DEVICE_ID       0x1e09U
+#define CMP50_PCI_VENDOR_STR      "0x10de"
+
+/* MMIO read-trust predicates — bottom-layer home (pure macros, kernel-safe;
+ * B2's inaccessible() doctrine, tx.rs:80-82): all-ones = no decode,
+ * 0xBADF**** = gated/poisoned domain. Both mean "this read says nothing",
+ * never a verdict about the state. Consumed by feat_state.h (aliases),
+ * booter_mailbox.h (mailbox registers) and the EFI canary classifier. */
+#define CMP50_IS_BADF(v)          (((v) & 0xFFFF0000u) == 0xBADF0000u)
+#define CMP50_READ_INACCESSIBLE(v) \
+	((v) == 0xFFFFFFFFu || CMP50_IS_BADF(v))
+/* vocabulary alias (EFI canary / booter_mailbox spelling) */
+#define MMIO_INACCESSIBLE(v) CMP50_READ_INACCESSIBLE(v)
+#define CMP50_PCI_DEVICE_STR      "0x1e09"
+
 #define CMP50_REG_PCIE_XP3G_PLM0    0x0008E1B0UL  /* gate: 0xffffffff = open */
+/* Privileged PCIe-block window: one mmap length that covers every policy
+ * register (highest touched 0x8E1B0). Shared home — gen2-kick and native
+ * map exactly this (the driver's ioremap precedent). */
+#define CMP50_BAR0_PRIV_WINDOW      0x00090000UL
 #define CMP50_REG_PCIE_VSEC_HIER    0x00088610UL  /* VSEC_HIERARCHY: clr 12 set 0 (patch 04:190) */
 
 /* --- WPR2 / GSP bring-up (ticket 10/12; EFI + osunlock) ------------------ */

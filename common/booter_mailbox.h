@@ -55,13 +55,18 @@
 #ifndef BOOTER_MAILBOX_H
 #define BOOTER_MAILBOX_H
 
+/* Kernel + EFI + host shared: pull the bottom-layer read-trust predicates
+ * (pure macros; staged next to this header by tools/build-deb.sh). */
+#include "cmp50hx_regs.h"
+
 /* Poisoned readback: bus-gated all-ones or the gated-domain 0xBADF
  * prefix — the same predicate the FWSEC gate (ticket 14) and the ko's
  * inaccessible() apply. Trap (1) in code: a poisoned value is never
  * fed to a decoder, it prints as raw poison and stays non-verdict. */
 static inline int booter_reg_poisoned(unsigned int v)
 {
-    return v == 0xFFFFFFFFu || (v & 0xFFFF0000u) == 0xBADF0000u;
+    /* predicate home: common/cmp50hx_regs.h (all-ones + BADF family) */
+    return CMP50_READ_INACCESSIBLE(v);
 }
 
 /* Post-halt mailbox0 dictionary v3 (SEC2 falcon, MAILBOX0 = base+0x40).

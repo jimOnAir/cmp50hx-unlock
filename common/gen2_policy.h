@@ -76,8 +76,14 @@
 #define GEN2_TARGET_GEN 2
 #endif
 #define GEN2_MAX_RATE(g) (((g) & 3u) << 18)   /* LINK_CONFIG_0 [19:18] */
+/* The per-register generation FIELDS are the policy rows' clr/mask truth.
+ * Note the asymmetry: MAX_RATE is [19:18] on LINK_CONFIG_0, while Turing
+ * PL_LINK_RATE is [18:17] (0x00060000) — different offsets, same intent
+ * (community 615_BOOTER_COMPATIBILITY prints it as bits[18:17]=2). */
+#define GEN2_MAX_RATE_FIELD ((3u) << 18)      /* 0x000C0000 */
+#define GEN2_PL_RATE_FIELD  ((3u) << 17)      /* 0x00060000 */
 #if GEN2_TARGET_GEN == 2
-/* Turing PL_LINK_RATE [19:18] Gen2 datum — NOT the GA100 whole-word
+/* Turing PL_LINK_RATE [18:17] Gen2 datum — NOT the GA100 whole-word
  * 0x00240036 (different encoding family; cf. the 220d spec decoy). */
 #define GEN2_PL_RATE_VAL 0x00040000u
 #else
@@ -123,12 +129,12 @@ struct gen2_word {
    GEN2_CTX_EFI | GEN2_CTX_KICK | GEN2_CTX_NATIVE |                            \
    GEN2_CTX_PAYLOAD | GEN2_CTX_PATCH)                                          \
  X(6, LINK_CONFIG_0, CMP50_REG_PCIE_CFG0, GEN2_RMW,                            \
-   GEN2_MAX_RATE(GEN2_TARGET_GEN), 3u << 18, 3u << 18,                         \
+   GEN2_MAX_RATE(GEN2_TARGET_GEN), GEN2_MAX_RATE_FIELD, GEN2_MAX_RATE_FIELD,  \
    GEN2_MAX_RATE(GEN2_TARGET_GEN), GEN2_STRICT,                                \
    GEN2_CTX_EFI | GEN2_CTX_KICK | GEN2_CTX_NATIVE |                            \
    GEN2_CTX_PAYLOAD | GEN2_CTX_PATCH)                                          \
  X(7, PL_LINK_RATE, CMP50_REG_PCIE_PL_RATE, GEN2_RMW,                          \
-   GEN2_PL_RATE_VAL, 0x00060000u, 0x00060000u,                                 \
+   GEN2_PL_RATE_VAL, GEN2_PL_RATE_FIELD, GEN2_PL_RATE_FIELD,                   \
    GEN2_PL_RATE_VAL, GEN2_STRICT,                                              \
    GEN2_CTX_EFI | GEN2_CTX_KICK | GEN2_CTX_NATIVE |                            \
    GEN2_CTX_PAYLOAD | GEN2_CTX_PATCH)
@@ -210,9 +216,12 @@ static const uint32_t
 
 /* payload-chain grammar facts (NOT policy): the pivot prefix SS1 latch and
  * the WPR2-kill tail live here so falcgen args are 100% machine-generated;
- * their lane is the payload view only. */
-#define GEN2_PAYLOAD_PREFIX(X)  X(SS1, 0x0040966Cu, 0x00000008u)
+ * their lane is the payload view only. The WPR2 values are the empty
+ * window cold default (physicsdolphin cold-values.md:23: lo=0x1ffffe00,
+ * hi=0 — "hi=0 guard passes"); naming them keeps §7's string honest. */
+#define GEN2_WPR2_KILL_LO 0x1FFFFE00u
+#define GEN2_PAYLOAD_PREFIX(X)  X(SS1, CMP50_REG_FEAT_SS1, CMP50_VAL_SS1_UNLOCKED)
 #define GEN2_PAYLOAD_SUFFIX(X)  X(WPR2_HI, CMP50_REG_PFB_MMU_WPR2_HI, 0x00000000u) \
-                                X(WPR2_LO, CMP50_REG_PFB_MMU_WPR2_LO, 0x1FFFFE00u)
+                                X(WPR2_LO, CMP50_REG_PFB_MMU_WPR2_LO, GEN2_WPR2_KILL_LO)
 
 #endif /* GEN2_POLICY_H */

@@ -12,11 +12,14 @@ Files touched (working tree, uncommitted): `unlock50x_v1.c`,
 
 ## 1. What was implemented
 
-**Table.** `u40x_stage_p_writes[]` (after `xp3g_gen2_booter_phase`,
-~line 4290): 8 entries `{addr, name, mode, set, clr, mask, expect}` in
-patch-04 order. The set/clr/mask/expect fields encode
-`patches/cmp50hx/04-cmp50-pcie-gen2.patch` re-apply expressions and its
-`policy_ok` checks 1:1:
+**Table.** The canonical home is `common/gen2_policy.h`
+(`GEN2_POLICY_WORDS`); `u40x_stage_p_writes[]` in the EFI file is one
+dialect rendering of it (drift-gated: `tools/gen2-policy/stagep dump`
+vs `gen2-kick --dump-words`, CI). The table below is the **lineage
+view** — the same 8 words annotated with their patch-04 provenance; the
+MISC1 row intentionally shows patch-04's set-first spelling (the module
+normalizes every RMW to clear-first — equal for that word because its
+masks are disjoint, machine-proved in `stagep golden`).
 
 | # | BAR0 | Reg | Written value | Readback check (patch-04 line) |
 |---|------|-----|---------------|-------------------------------|

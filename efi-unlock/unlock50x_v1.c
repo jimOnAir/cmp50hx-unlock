@@ -1408,9 +1408,7 @@ u40x_final_gate(void)
     UINT32 ss0 = mmio_read32(REG_FEAT_OVR_SM_SPD);
     UINT32 ss1 = mmio_read32(REG_FEAT_OVR_SM_SPD_1);
 
-    if (((plm & 0xFFFF0000u) == 0xBADF0000u) ||
-        ((ss0 & 0xFFFF0000u) == 0xBADF0000u) ||
-        ((ss1 & 0xFFFF0000u) == 0xBADF0000u)) {
+    if (FEAT_IS_BADF(plm) || FEAT_IS_BADF(ss0) || FEAT_IS_BADF(ss1)) {
         Print(L"[50HX] FINAL-GATE UNTRUSTED: badf plm=0x%08x ss=0x%08x/0x%08x — silicon state unknown, handoff continues, do NOT trust the unlocked claim\n",
               plm, ss0, ss1);
         return FALSE;
@@ -1547,7 +1545,7 @@ u40x_canary_poison(UINT32 v)
     /* B2's inaccessible() (tx.rs:80-82): all-ones = no decode,
      * 0xBADF**** = gated power domain. Both mean "this read says
      * nothing", never "the canary died". */
-    return v == 0xFFFFFFFFu || (v & 0xFFFF0000u) == 0xBADF0000u;
+    return MMIO_INACCESSIBLE(v);
 }
 
 static const CHAR16 *
@@ -4325,6 +4323,11 @@ xp3g_gen2_booter_phase(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
  * retarget: its SS0 re-latch is redundant post-unlock, while write#1
  * (FEAT aperture) must keep running every launch. BAR0-style addresses
  * ride this frame fine (upstream Gen3 probe used 0x88084/0x880A4). */
+#define STAGE_P_SS0_CSB_ADDR    0x0082381cu  /* FEAT SS0 CSB-form: the
+                                               * BAR0-readable view of
+                                               * REG_FEAT_OVR_SM_SPD */
+#define STAGE_P_PROBE_A           0x11111111u  /* frame selftest patterns */
+#define STAGE_P_PROBE_B           0x22222222u
 #define STAGE_P_SLOT_VALUE_OFF  0xf988u
 #define STAGE_P_SLOT_ADDR_OFF   0xf9a4u
 
@@ -4429,7 +4432,7 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
          * verification here — survival across GSP boot is measured by the
          * in-OS probe, which is the actual M1 instrument. */
         BOOLEAN all_ok = TRUE;
-        for (i = 0; i < sizeof(u40x_stage_p_writes) / sizeof(u40x_stage_p_writes[0]); i++) {
+        for (i = 0; i < U40X_STAGEP_COUNT; i++) {
             const StagePWrite *w = &u40x_stage_p_writes[i];
             UINT32 rb = mmio_read32(w->addr);
             stagep_step_t step = stagep_step_classify(EFI_SUCCESS, w, rb);
@@ -4454,10 +4457,10 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
      * Restore attempt R re-latches SS0=0x88888888 for the OS boot. */
     {
         struct { UINT32 val; UINT32 addr; const CHAR16 *nm; } tst[] = {
-            { 0x11111111u, 0x0082381cu, L"A:SS0-BAR0-form" },
-            { 0x22222222u, 0x00409664u, L"B:SS0-FECS-form" },
-            { 0x88888888u, 0x0082381cu, L"R:restore-BAR0" },
-            { 0x88888888u, 0x00409664u, L"R:restore-FECS" },
+            { STAGE_P_PROBE_A, STAGE_P_SS0_CSB_ADDR, L"A:SS0-BAR0-form" },
+            { STAGE_P_PROBE_B, REG_FEAT_OVR_SM_SPD, L"B:SS0-FECS-form" },
+            { VAL_SS0_UNLOCKED, STAGE_P_SS0_CSB_ADDR, L"R:restore-BAR0" },
+            { VAL_SS0_UNLOCKED, REG_FEAT_OVR_SM_SPD, L"R:restore-FECS" },
         };
         UINTN t;
         volatile UINT32 *sv = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_VALUE_OFF);
@@ -4468,7 +4471,7 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
             *sa = tst[t].addr;
             __asm__ volatile("wbinvd" ::: "memory");
             st = booter_load_tu102_direct(wprMetaPhys, ucodePhys, band, &booterExit);
-            rb2 = mmio_read32(0x82381c);
+            rb2 = mmio_read32(STAGE_P_SS0_CSB_ADDR);
             Print(L"stage-p: selftest %s st=%r halt=0x%08x "
                   L"slot-post=(0x%08x,0x%08x) SS0-rb=0x%08x %s\n",
                   tst[t].nm, st, booterExit, *sv, *sa, rb2,
@@ -5764,8 +5767,8 @@ static int u40x_find_gpu_pass(INTN enc)
         UINT32 id = u40x_pci_rbdf(fastL[k][0], fastL[k][1], fastL[k][2], 0, enc);
         if (id == 0xFFFFFFFFu)
             continue;
-        if ((id & 0xFFFFu) == 0x10DEu &&
-            ((id >> 16) & 0xFFFFu) == 0x1E09u) {
+        if ((id & 0xFFFFu) == CMP50_PCI_VENDOR_ID &&
+            ((id >> 16) & 0xFFFFu) == CMP50_PCI_DEVICE_ID) {
 #ifdef U40X_TARGET_BUS
             if (fastL[k][0] != (U40X_TARGET_BUS)) continue;
 #endif
@@ -5790,8 +5793,8 @@ static int u40x_find_gpu_pass(INTN enc)
                 UINT32 id = (f == 0) ? id0 : u40x_pci_rbdf(b, d, f, 0, enc);
                 if (id == 0xFFFFFFFFu)
                     continue;
-                if ((id & 0xFFFFu) == 0x10DEu &&
-                    ((id >> 16) & 0xFFFFu) == 0x1E09u) {
+                if ((id & 0xFFFFu) == CMP50_PCI_VENDOR_ID &&
+                    ((id >> 16) & 0xFFFFu) == CMP50_PCI_DEVICE_ID) {
 #ifdef U40X_TARGET_BUS
                     if (b != (U40X_TARGET_BUS)) continue;
 #endif

@@ -148,6 +148,8 @@ grep -q "gpu-unlock/${driver_version}/" "${claim_src}/recipes.h" \
 # there, in-tree builds use common/ directly (Kbuild -I). Same staging
 # copy = no drift path; mailbox-dict-selftest.sh asserts this line exists.
 install -m 0644 "${root}/common/booter_mailbox.h" "${claim_src}/booter_mailbox.h"
+# booter_mailbox.h includes the bottom-layer predicates header — stage it too
+install -m 0644 "${root}/common/cmp50hx_regs.h" "${claim_src}/cmp50hx_regs.h"
 
 # --- 2c. gpu-unlock-peek: read-only diagnostic DKMS tree (gtuu-mining 10) --
 # Pre-driver BAR0 sampler for remote triage. Ships blacklisted and unitless:

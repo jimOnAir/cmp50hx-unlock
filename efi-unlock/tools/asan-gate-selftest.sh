@@ -146,12 +146,11 @@ static void ck(const char *name, int cond) {
 /* ---- MMIO fixture (4 MiB BAR0) ---- */
 #define BAR_BYTES (4u<<20)
 static UINT8 *g_bar;
-#define REG_FEAT_OVR_SM_SPD    0x00409664u   /* CMP50_REG_FEAT_SS0 */
-#define REG_FEAT_OVR_SM_SPD_1  0x0040966cu   /* CMP50_REG_FEAT_SS1 */
-#define VAL_SS0_UNLOCKED       0x88888888u
-#define VAL_SS1_UNLOCKED       0x00000008u
-/* PLM fixture address (inside the 4 MiB fake BAR0) — u40x_final_gate reads it */
-#define REG_FEAT_OVR_PLM       0x00409650u
+/* EFI-dialect names the extracted functions use. Values come from the
+ * injected common/cmp50hx_regs.h — never re-spelled here (SSoT). */
+#define REG_FEAT_OVR_SM_SPD    CMP50_REG_FEAT_SS0
+#define REG_FEAT_OVR_SM_SPD_1  CMP50_REG_FEAT_SS1
+#define REG_FEAT_OVR_PLM       CMP50_REG_FEAT_OVR_PLM
 static UINT32 mmio_read32(UINTN off) { UINT32 v; memcpy(&v, g_bar + off, 4); return v; }
 static void mmio_write32_fxt(UINTN off, UINT32 v) { memcpy(g_bar + off, &v, 4); }
 
@@ -301,11 +300,11 @@ int main(void) {
        !(cold_set(0x88888888, 0x00000001), is_unlocked()));
 
     /* ---------- T3 final-gate matrix (u40x_final_gate via feat_final_gate) ---------- */
-    cold_set(0x88888888, 0x00000008); mmio_write32_fxt(0x00409650, 0xFFFFFFFF);
+    cold_set(0x88888888, 0x00000008); mmio_write32_fxt(REG_FEAT_OVR_PLM, 0xFFFFFFFF);
     log_clear();
     ck("FG1 open gate + unlocked pair: ok TRUE",
        u40x_final_gate() && log_has("FINAL-GATE ok:"));
-    mmio_write32_fxt(0x00409650, 0xFFFFFF8F);
+    mmio_write32_fxt(REG_FEAT_OVR_PLM, 0xFFFFFF8F);
     log_clear();
     ck("FG2 relocked gate: TRUE, named B2-P33 (not a loss)",
        u40x_final_gate() && log_has("RELOCKED-GATE"));
@@ -317,11 +316,11 @@ int main(void) {
     log_clear();
     ck("FG4 stock selectors at handoff: REFUSED-STATE LOST FALSE",
        !u40x_final_gate() && log_has("REFUSED-STATE LOST"));
-    cold_set(0x88888888, 0x00000008); mmio_write32_fxt(0x00409650, 0xBADF0000);
+    cold_set(0x88888888, 0x00000008); mmio_write32_fxt(REG_FEAT_OVR_PLM, 0xBADF0000);
     log_clear();
     ck("FG5 BADF gate poisons the claim: UNTRUSTED FALSE",
        !u40x_final_gate() && log_has("UNTRUSTED: badf"));
-    mmio_write32_fxt(0x00409650, 0xFFFFFFFF); cold_set(0x88888888, 0xBADF0001);
+    mmio_write32_fxt(REG_FEAT_OVR_PLM, 0xFFFFFFFF); cold_set(0x88888888, 0xBADF0001);
     log_clear();
     ck("FG6 BADF beats unlocked selector — UNTRUSTED-wins",
        !u40x_final_gate() && log_has("UNTRUSTED: badf"));

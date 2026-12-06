@@ -6,21 +6,15 @@
  * register policy pre-OS; this service finishes it in-OS: verify
  * Stage-P state, set TLS, kick/retrain, validate by LNKSTA ONLY.
  *
- * Register expectations mirror patches/cmp50hx/04-cmp50-pcie-gen2.patch
- * (policy_ok seven-point set + the 0x8e1b0 gate) word for word:
- *
- *   0x8e1b0 XP3G_PLM0      == 0xffffffff      (gate open; host writes to
- *                                              0x8e110 are rejected while
- *                                              closed — that path belongs
- *                                              to the payload, we NEVER
- *                                              issue it here)
- *   0x8841c PRIV_MISC_1    bits 11|13 set, 12|14 clear
- *   0x8e120 XP3G_VAL0      == 0
- *   0x8e110 XP3G_OVR0      == 1
- *   0x88610 VSEC_HIERARCHY bit 12 clear, bit 0 set
- *   0x8c2c0 CYA_0          bit 2 clear (DIS_G2 chicken)
- *   0x8c040 LINK_CONFIG_0  MAX_RATE[19:18] == 2
- *   0x8c1c0 PL_LINK_RATE   [19:18] == 0x40000 (Turing encoding)
+ * The 8 policy words live in ONE home: common/gen2_policy.h (values,
+ * order, applicability, the resolve/verify algebra). `gen2-kick
+ * --dump-words` renders this binary's compiled table; tools/gen2-policy
+ * ties it to the lineage patch (04-cmp50-pcie-gen2.patch, policy_ok
+ * seven-point set + the 0x8e1b0 gate). Two behaviors worth stating at
+ * the consumer: host writes to 0x8e110 are rejected while the gate is
+ * closed (that write path belongs to the payload — we NEVER issue it
+ * here), and the PL_LINK_RATE word is Turing-encoded, not the GA100
+ * whole-word value (see the row's note in the module).
  *
  * REPAIR MODE (default in full mode; Zagitta/gpu-unlock PR #378, live on
  * open 620.73.04, established that GSP-RM re-programs the PCIe link back
@@ -128,16 +122,27 @@
 #define TOOL_NAME "gen2-kick"
 #define TOOL_VERSION "2"
 
-#define VENDOR_NVIDIA 0x10de
-#define DEVICE_CMP50HX 0x1e09
+#define VENDOR_NVIDIA CMP50_PCI_VENDOR_ID   /* alias: home in regs.h */
+#define DEVICE_CMP50HX CMP50_PCI_DEVICE_ID
 
-/* Same map window the driver patch ioremaps (0x90000 covers every word
- * we touch: the highest is 0x8e1b0). */
-#define BAR0_MAP_SIZE 0x90000
+/* Same map window the driver patch ioremaps — shared home
+ * (common/cmp50hx_regs.h); local spelling kept for the file's vocabulary. */
+#define BAR0_MAP_SIZE CMP50_BAR0_PRIV_WINDOW
 
 /* BAR0 offsets (canonical: common/gen2_policy.h) */
 #define REG_XP3G_GATE    GEN2_GATE_ADDR
 #define REG_LTSSM_KICK   GEN2_KICK_ADDR
+
+/* all-ones upper half = unclaimed BAR0 (D3/wedge detector) */
+#define MMIO_UNCLAIMED(v) (((v) & 0xffff0000U) == 0xffff0000U)
+/* the XP3G gate open value IS policy row 0 (ABS `set`) — no second home */
+#define GATE_OPEN_VAL (gen2_policy_words[0].set)
+/* LNKSTA init sentinel: all-ones = not read/unavailable */
+#define LNKSTA_UNREAD 0xffffU
+/* config-space capability walk bounds (single-TU dialect: the kernel
+ * headers that define these are unavailable here) */
+#define PCI_CAP_FIRST    0x40  /* first capability offset */
+#define PCI_CAP_MAX_HOPS 48
 
 #define POLL_STEP_MS 100
 #define GATE_TIMEOUT_MS 2000 /* payload/exploit opens the gate late in boot */
@@ -409,7 +414,8 @@ static int find_exp_cap(struct pci_device *pd)
 
 	if (pread(pd->cfgfd, &ptr, 1, PCI_CAPABILITY_LIST) != 1)
 		return -1;
-	for (hops = 0; hops < 48 && ptr >= 0x40 && (ptr & 3U) == 0; hops++) {
+	for (hops = 0; hops < PCI_CAP_MAX_HOPS && ptr >= PCI_CAP_FIRST &&
+	     (ptr & 3U) == 0; hops++) {
 		if (pread(pd->cfgfd, &id, 1, ptr) != 1)
 			return -1;
 		if (id == PCI_CAP_ID_EXP) {
@@ -539,8 +545,7 @@ static int stagep_verify(const struct pci_device *pd, const void *bar0,
 	int dead = 1;
 
 	for (i = 0; i < STAGEP_COUNT; i++) {
-		if ((bar0_r32(bar0, stagep_words[i].addr) & 0xffff0000U) !=
-		    0xffff0000U)
+		if (!MMIO_UNCLAIMED(bar0_r32(bar0, stagep_words[i].addr)))
 			dead = 0;
 	}
 	if (dead) {
@@ -630,7 +635,7 @@ static int gate_open_check(const struct pci_device *gpu, void *bar0,
 		   timeout_ms("GEN2_GATE_TIMEOUT_MS", GATE_TIMEOUT_MS);
 	for (;;) {
 		g = bar0_r32(bar0, REG_XP3G_GATE);
-		if (g == 0xffffffffU) {
+		if (g == GATE_OPEN_VAL) {
 			log_line("tool=%s event=gate bdf=%s state=open",
 			     TOOL_NAME, gpu->bdf);
 			return 1;
@@ -662,13 +667,13 @@ static int gate_open_check(const struct pci_device *gpu, void *bar0,
 	{
 		uint32_t before = bar0_r32(bar0, REG_XP3G_GATE);
 
-		bar0_w32(bar0, REG_XP3G_GATE, 0xffffffffU);
+		bar0_w32(bar0, REG_XP3G_GATE, GATE_OPEN_VAL);
 		log_line("tool=%s event=gate_reopen bdf=%s before=0x%08x "
 		     "wrote=0xffffffff readback=0x%08x", TOOL_NAME, gpu->bdf,
 		     before, bar0_r32(bar0, REG_XP3G_GATE));
 		sleep_ms(timeout_ms("GEN2_GATE_REOPEN_SETTLE_MS",
 				    GATE_REOPEN_SETTLE_MS));
-		if (bar0_r32(bar0, REG_XP3G_GATE) == 0xffffffffU) {
+		if (bar0_r32(bar0, REG_XP3G_GATE) == GATE_OPEN_VAL) {
 			log_line("tool=%s event=gate bdf=%s state=open "
 			     "reopened=1", TOOL_NAME, gpu->bdf);
 			return 1;
@@ -686,7 +691,7 @@ static int gate_open_check(const struct pci_device *gpu, void *bar0,
 /* Log current LNKSTA speed/width for one function. */
 static void log_lnksta(const struct pci_device *pd, const char *tag)
 {
-	uint16_t sta = 0xffff;
+	uint16_t sta = LNKSTA_UNREAD;
 
 	if (cfg_r16(pd, pd->exp + PCI_EXP_LNKSTA, &sta))
 		return;
@@ -804,7 +809,7 @@ static ks_state_t full_mode(struct pci_device *gpu, struct pci_device *up,
 	if (cfg_r32(gpu, gpu->exp + PCI_EXP_LNKCAP, &lnkcap))
 		goto bar0_out;
 	if ((lnkcap & PCI_EXP_LNKCAP_SLS) < PCI_EXP_LNKCAP_SLS_5_0GB) {
-		bar0_w32(bar0, REG_LTSSM_KICK, 6U);
+		bar0_w32(bar0, REG_LTSSM_KICK, GEN2_KICK_VALUE);
 		kick_written = 1;
 		log_line("tool=%s event=kick bdf=%s addr=0x%08x val=6 "
 		     "readback=0x%08x lnkcap=0x%08x sls=%u",
@@ -848,7 +853,7 @@ static ks_state_t full_mode(struct pci_device *gpu, struct pci_device *up,
 		int rtimeout = timeout_ms("GEN2_RETRAIN_TIMEOUT_MS",
 					  RETRAIN_TIMEOUT_MS);
 		int polls = 0;
-		uint16_t sta = 0xffff;
+		uint16_t sta = LNKSTA_UNREAD;
 
 		for (;;) {
 			int polls_here = 0;
@@ -1173,7 +1178,7 @@ int main(int argc, char **argv)
 	for (i = 0; (size_t)i < n; i++) {
 		struct pci_device gpu = devs[i];
 		struct pci_device up;
-		uint16_t sta = 0xffff;
+		uint16_t sta = LNKSTA_UNREAD;
 		uint32_t gcap = 0, bcap = 0;
 		int floor, cap, target_eff, cycles = 0;
 		ks_state_t st;

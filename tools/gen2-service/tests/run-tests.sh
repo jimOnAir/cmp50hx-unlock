@@ -456,7 +456,30 @@ echo "$out" | grep -q $'^KS_BAR0_FAIL\t-' || rc=1
 echo "$out" | grep -q $'^KS_CFG_IO_FAIL\t-' || rc=1
 # the table must be the ONLY spelling home
 grep -n '"result=[a-z]' "$here/gen2-kick.c" && rc=1
+# RUNBOOK tokens must exist in the table (docs may quote, never invent)
+for tok in $(grep -oE 'result=[a-z_]+' "$here/RUNBOOK-M1.md" | cut -d= -f2 | sort -u); do
+    echo "$out" | grep -q $'\t'"$tok"$'\t' || { echo "  RUNBOOK token not in table: $tok"; rc=1; }
+done
 report $rc "state table golden: 15 rows, 13 tokens + 2 tokenless, literals retired"
+
+# --- 23. wedge detector positive pin (all-ones tree) -------------------------
+# Every Stage-P word reading 0xffffffff (card in D3 / BAR unclaimed) must
+# classify as bar0_unclaimed (bad_words=8) WITHOUT emitting per-word rows,
+# and still fail. Paired with test 5 (all-zeros must NOT be dead), this
+# makes MMIO_UNCLAIMED a two-sided invariant — deleting or flipping the
+# dead-check no longer survives the suite (audit F6).
+new_tree wedge_all_ones \
+    --stagep 0x8e1b0 0xffffffff --stagep 0x8841c 0xffffffff \
+    --stagep 0x8e120 0xffffffff --stagep 0x8e110 0xffffffff \
+    --stagep 0x88610 0xffffffff --stagep 0x8c2c0 0xffffffff \
+    --stagep 0x8c040 0xffffffff --stagep 0x8c1c0 0xffffffff
+run_tool "$TOOL" --probe-only
+rc=0
+[ "$RC" -eq 1 ] || rc=1
+log_has "$LOG" "event=bar0_unclaimed" || rc=1
+log_has "$LOG" "result=fail_stagep bad_words=8" || rc=1
+[ "$(count_log "$LOG" "event=stagep ")" -eq 0 ] || rc=1
+report $rc "wedge detector: all-ones tree -> bar0_unclaimed, no word rows" "rc=$RC wordlines=$(count_log "$LOG" "event=stagep ")"
 
 echo
 echo "gen2-service mock harness: $pass passed, $fail failed"

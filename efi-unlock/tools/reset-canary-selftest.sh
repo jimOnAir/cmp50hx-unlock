@@ -46,10 +46,14 @@ pass() { printf 'PASS %s\n' "$*"; }
 
 # ==================== 1. C extraction harness ====================
 python3 - "$SRC" "$HDR" "$OUT" <<'PYEOF'
-import re, sys
+import re, sys, os
 src_path, hdr_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
 src = open(src_path).read()
 hdr = open(hdr_path).read()
+# bottom-layer predicate home (MMIO_INACCESSIBLE chain) — part of the
+# closure so the extracted canary code compiles against the REAL macros
+regs = open(os.path.join(os.path.dirname(src_path), "..", "common",
+                         "cmp50hx_regs.h")).read()
 
 # 1. the canary function block VERBATIM
 start = src.index("static BOOLEAN\nu40x_canary_poison")
@@ -62,9 +66,9 @@ assert "u40x_canary_classify" in body  # and so the classifier
 #    addresses and magics can never move away from the live source)
 defines = {}
 def find_define(name):
-    for text in (src, hdr):
-        m = re.search(r'^#define[ \t]+' + re.escape(name) + r'\b.*$',
-                      text, re.MULTILINE)
+    for text in (src, hdr, regs):
+        m = re.search(r'^#define[ \t]+' + re.escape(name) +
+                      r'\b(?:.*\\\n)*.*$', text, re.MULTILINE)
         if m:
             return m.group(0)
     return None
