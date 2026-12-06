@@ -37,8 +37,10 @@ binaries share) — literal, cited from patch 04:190-191.
 
 **Executor.** `u40x_stage_p_gen2(wprMetaPhys, ucodePhys, v67Phys, band)`:
 per entry — host-read `rd` (seed for RMW; reads are safe pre-OS),
-compute the value, patch the V67 payload's RAM copy at the proven
-parameter slots `{value @ v67Phys+0xf948, addr @ v67Phys+0xf960}`,
+compute the value, patch the V67 payload's RAM copy at the write#2 frame
+`{value @ v67Phys+0xF988, addr @ v67Phys+0xF9A4}` — see **CORRECTION
+2026-12-05** below: the former `0xf948/0xf960` pair is chain guard +
+continuation gadget, not a slot —
 `wbinvd`, re-run the booter through `booter_load_tu102_direct`, then
 verify `rb = mmio_read32(addr)` against the table. **Fail-closed:** any
 transaction error or readback mismatch stops the chain after naming the
@@ -94,6 +96,22 @@ tuples vs hand-encoded ROP gadgets" is **both, at two layers**:
    the slots. The blob itself stays byte-frozen (attestation manifest,
    PINNED-KEEP provenance).
 
+> **CORRECTION 2026-12-05 (bench runs #5/#6 + upstream audit).** The
+> `{value@0xF948, addr@0xF960}` pair above — inherited from the pre-2026-11-14
+> upstream notes — is wrong for this blob: `0xF948` is the chain guard
+> (`0x00000CBD`) and `0xF960` a continuation gadget; RomanKern's
+> `docs/PCIE-GEN3.md` (verified 2026-11-14) calls it out verbatim
+> ("patching them corrupts the chain instead of writing a register").
+> Byte-check of `blobs/v67_payload.bin` agrees (0xF948=0x00000CBD).
+> The real frame pairs (0x18-byte frames, cf. `claim-90hx/recipes.c`
+> `tu102_slots`): write#1 `0xF95C/0xF974` (FEAT aperture 0x00409650) and
+> write#2 `0xF988/0xF9A4` (SS0 0x00409664). Stage-P now retargets the
+> **write#2** frame (SS0 re-latch redundant post-unlock; write#1 kept
+> firing). Consequence: ticket 13's `xp3g_gen2_booter_phase` used the same
+> wrong pair, so its three writes were no-ops too — never field-verified
+> with readback. BAR0-style addresses ride the frame fine (upstream Gen3
+> probe used `0x88084/0x880A4` with meaningful verdicts).
+
 So Stage-P is added exactly the way ticket 13 added its three writes:
 a data-driven C table (new: with RMW seed-read + per-entry check masks
 + fail-closed) driving the same hand-encoded payload's same
@@ -104,6 +122,41 @@ parameterized slot. The payload is not regenerated.
 - **Our chain:** 1 privileged write per booter launch (the slot frame;
   hardcoded SS prefix frames are fixed and re-executed, not extended).
   Stage-P = **8 additional booter transactions**. Per-transaction cost
+
+> **PIVOT DOCTRINE (runs #6-#8, 2026-12-05/06).** The re-fire design above
+> is DEAD on real hardware: `falcgen sim`-adjacent field evidence plus our
+> own selftest — booter launch #1 lands its frames and leaves the FEAT
+> window readable (`RESULT SS0=0x88888888`), launch #2+ writes nothing and
+> the aperture reads poison `0xbadf5040` (NVIDIA badf-family; the pivot
+> terminal deliberately RELOCKS PLM — physicsdolphin `falcgen-manual` notes
+> the relock writes factory `0xffffff8f`). Upstream ran its frame-retarget
+> experiments as **one chain launch per boot** ("Five one-shot boots") —
+> same conclusion. Bench fix: `--gate pivot` single-launch payload (below).
+> `u40x_stage_p_gen2` verifies (pivot mode) or re-fires (stock, legacy).
+
+**§7 Bench pivot payload regeneration (supply chain).** `efi-unlock/blobs/
+v67_payload_stagep.bin` is a GENERATED artifact — gitignored, never
+committed (physicsdolphin policy). Reproduce exactly:
+```
+cargo build --release   # in work/upstream/physicsdolphin-nv-uefi-unlocker/tools/falcgen (pinned clone)
+falcgen synth --family tu102 --gate pivot \
+  --writes 0x40966c=0x8,0x8e1b0=0xffffffff,0x8841c=0x20342d00,0x8e120=0x0,\
+0x8e110=0x1,0x88610=0x1,0x8c2c0=0x068731b1,0x8c040=0x80085800,\
+0x8c1c0=0x00140036,0x1fa828=0x0,0x1fa824=0x1ffffe00 \
+  --out efi-unlock/blobs/v67_payload_stagep.bin
+# v7 sha dce3a4fa894d8105e614d4ef8f8c2b2e2ab4038d3ca62ef7178f6627cc84ce1b
+#   (run #9: 8 writes landed 7/8-correct; WPR2 left UP broke the OS driver
+#    probe - "unexpected WPR2 already up"; FLR+rebind recovered; word-8
+#    value had the (rd|set)&~clr overlap bug)
+# v8 sha b1e2e2a27c74ca65992454e13a8fe032a4d195c3a405d0c0dc90cfe1e9ab0266
+#   (word8 -> 0x00140036; WPR2 kill tail 0x1fa828=0,0x1fa824=0x1ffffe00
+#    mirroring physicsdolphin ss-chain terminal)
+```
+Write list = SS1 (pivot prefix carries FEAT PLM + SS0) + the 8 Stage-P
+words with values frozen from the 2026-12-05 UEFI cold-readback seeds
+(RMW resolved offline — the payload has no RMW). build.sh attests it only
+in STAGE_P_GEN2 builds; the marker `\50hx_stage_p.txt` selects it at boot.
+
   from the loader body: 3 s post-start hold + ~1.1 s sparse polls
   (attempt A), attempt B adds engine-reset + reload — worst case
   roughly 2×4.5 s per write, ≈ 35–75 s added pre-OS in the gate-ON +

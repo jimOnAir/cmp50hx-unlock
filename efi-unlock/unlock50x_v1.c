@@ -1817,6 +1817,12 @@ extern const UINT8 sec2_ucode_vbios_89_end[];
 extern const UINT8 gsp_bl_tu102_end[];
 extern const UINT8 assets_sha256_bin[];
 extern const UINT8 assets_sha256_bin_end[];
+#if STAGE_P_GEN2
+/* falcgen --gate pivot bench payload (STAGE-P-NOTES.md §7; embedded by
+ * build.sh only for STAGE_P_GEN2 builds when blobs/ has the file). */
+extern const UINT8 v67_payload_stagep_bin[];
+extern const UINT8 v67_payload_stagep_bin_end[];
+#endif
 
 struct u40x_asset {
     const char *file;
@@ -1834,6 +1840,9 @@ static struct u40x_asset u40x_assets[] = {
     { "sec2_ucode_vbios_49.bin", L"sec2_vb49",    sec2_ucode_vbios_49, sec2_ucode_vbios_49_end },
     { "sec2_ucode_vbios_89.bin", L"sec2_vb89",    sec2_ucode_vbios_89, sec2_ucode_vbios_89_end },
     { "bl_gsp_tu102.bin",        L"gsp_bl",       gsp_bl_tu102,        gsp_bl_tu102_end },
+#if STAGE_P_GEN2
+    { "v67_payload_stagep.bin",  L"v67_stagep",   v67_payload_stagep_bin, v67_payload_stagep_bin_end },
+#endif
 };
 
 static BOOLEAN u40x_manifest_lookup(const char *file, char *hex64)
@@ -1877,7 +1886,8 @@ static BOOLEAN u40x_attest_assets(void)
             return FALSE;
         }
     }
-    Print(L"[50HX] ATTEST ok: %d embedded assets match manifest\n", 9);
+    Print(L"[50HX] ATTEST ok: %d embedded assets match manifest\n",
+          (UINTN)(sizeof(u40x_assets) / sizeof(u40x_assets[0])));
     return TRUE;
 }
 
@@ -4015,13 +4025,16 @@ pcie_gen_unlock_debug(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
     pcie_gen_status(L"pre ");
 
     /* Шаг 0 (v2.97): снятие fuse-лока ЧЕРЕЗ БОТЕР (falcon priv, как
-     * kgspCmp90RefillPayload у драйвера): патчим {value@0xf948,
-     * addr@0xf960} в копии V67-payload в ОЗУ и гоним второй прогон ботера.
+     * kgspCmp90RefillPayload у драйвера): патчим {value,addr} в копии
+     * V67-payload в ОЗУ и гоним второй прогон ботера. CORRECTION
+     * 2026-12-05 (см. STAGE-P-NOTES.md): кадр — write#2
+     * {value@0xF988, addr@0xF9A4}; {0xf948,0xf960} оказались chain
+     * guard + continuation gadget, через них записи никогда не шли.
      * booter_load_v67 сам делает полный ресет SEC2 на входе. */
     if (v67Phys && ucodePhys) {
-        volatile UINT32 *pv = (volatile UINT32 *)(UINTN)(v67Phys + 0xf948);
-        volatile UINT32 *pa = (volatile UINT32 *)(UINTN)(v67Phys + 0xf960);
-        Print(L"pcie-gen: v97: payload value@0xf948=0x%08x addr@0xf960=0x%08x\n",
+        volatile UINT32 *pv = (volatile UINT32 *)(UINTN)(v67Phys + 0xf988);
+        volatile UINT32 *pa = (volatile UINT32 *)(UINTN)(v67Phys + 0xf9a4);
+        Print(L"pcie-gen: v97: payload value@0xf988=0x%08x addr@0xf9a4=0x%08x\n",
               *pv, *pa);
         *pv = 0x00000000u;
         *pa = PCIE_FUSE_OVERRIDE;
@@ -4150,8 +4163,10 @@ pcie_gen_unlock_debug(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
  * This ESP module already drives the same booter class (its own NVIDIA-
  * signed 610-era ucode blob, accepted by 615's FWSEC - that is why the
  * EFI-only compute unlock works on 615 at all) and v2.97 proved the
- * payload-slot patch + booter re-run mechanism ({value,addr} at payload
- * 0xf948/0xf960).  Re-run once per {value,addr} pair, then do the pure
+ * payload-slot patch + booter re-run mechanism (the {value,addr} write#2
+ * frame at payload 0xF988/0xF9A4 — corrected 2026-12-05, see
+ * STAGE-P-NOTES.md; the old 0xf948/0xf960 pair was guard+gadget).
+ * Re-run once per {value,addr} pair, then do the pure
  * config-space half (TLS=2 both ends + upstream Retrain + LNKSTA poll),
  * mirroring nv_cmp50hx_retrain_gen2 in the kernel module.  Survivability
  * across the 615 stock GSP boot is the open bench question this measures;
@@ -4302,8 +4317,25 @@ xp3g_gen2_booter_phase(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
 /* V67 payload parameter slots (payload-image offsets, not BAR0): the
  * single {value, addr} frame the booter executes per re-run (v2.97 /
  * ticket-13 grammar, identical to xp3g_gen2_booter_phase). */
-#define STAGE_P_SLOT_VALUE_OFF  0xf948u
-#define STAGE_P_SLOT_ADDR_OFF   0xf960u
+/* Stage-P slot = the payload's write#2 frame, VERIFIED layout
+ * (RomanKern PCIE-GEN3.md 2026-11-14 correction; our blobs/v67_payload.bin
+ * bytes at these offsets match its table exactly: 0xF95C=0xFFFFFFFF,
+ * 0xF974=0x00409650 FEAT-aperture; 0xF988=0x88888888, 0xF9A4=0x00409664
+ * SS0; guard 0xF948=0x00000CBD). The former 0xF948/0xF960 pair was the
+ * chain guard + continuation gadget — writing there never reached a
+ * register (runs #5/#6 rb-unchanged with st=0). Write#2 chosen for the
+ * retarget: its SS0 re-latch is redundant post-unlock, while write#1
+ * (FEAT aperture) must keep running every launch. BAR0-style addresses
+ * ride this frame fine (upstream Gen3 probe used 0x88084/0x880A4). */
+#define STAGE_P_SLOT_VALUE_OFF  0xf988u
+#define STAGE_P_SLOT_ADDR_OFF   0xf9a4u
+
+/* TRUE when the falcgen-pivot bench payload replaced the stock signature
+ * copy at [6] (marker-gated); switches u40x_stage_p_gen2 to verify-only:
+ * the pivot chain carries every policy write inside the ONE main launch
+ * (runs #6-#8 proved stock-blob re-fire dead: the terminal relock leaves
+ * launch >=2 writes unlanded / aperture poisoned). */
+static BOOLEAN g_stagep_bench = FALSE;
 
 #define STAGE_P_ABS 0u   /* value = set;              rb == set          */
 #define STAGE_P_RMW 1u   /* value = (rd|set) & ~clr;  (rb&mask)==expect  */
@@ -4320,37 +4352,45 @@ typedef struct {
     UINT32 clr;
     UINT32 mask;
     UINT32 expect;
+    BOOLEAN advisory; /* TRUE: rb mismatch logs LOCKED-ADVISORY and the
+                       * chain continues; FALSE: fail-closed halt */
 } StagePWrite;
 
 static const StagePWrite u40x_stage_p_writes[] = {
     /* 1. XP3G PLM gate open — must ride INSIDE the privileged payload
-     * window: host writes are rejected while 0x8e1b0 != 0xffffffff. */
+     * window: host writes are rejected while 0x8e1b0 != 0xffffffff.
+     * ADVISORY: on TU102 this gate never opens in any pre-OS context we
+     * have (locked bits 0-3+7 read back 0xffffff8f from the booter too —
+     * kernel-hypothesis.md CORRECTION 2026-11-01, efi-gen2-port-plan #48
+     * "Pre-OS Gen2 on TU102 is dead"; llm2 run #5 confirms st=0/halt=0
+     * with rb unchanged). The chain must not die here before the truly
+     * testable words 2-8; the OS service re-attempts the gate itself. */
     { CMP50_REG_PCIE_XP3G_PLM0, L"XP3G_PLM0", STAGE_P_ABS,
-      0xFFFFFFFFu, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu },
+      0xFFFFFFFFu, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu, TRUE },
     /* 2. PRIV_MISC_1: set 11|13, clear 12|14 */
     { CMP50_REG_PCIE_MISC1, L"PRIV_MISC_1", STAGE_P_RMW,
       (1u << 11) | (1u << 13), (1u << 12) | (1u << 14),
       (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14),
-      (1u << 11) | (1u << 13) },
+      (1u << 11) | (1u << 13), FALSE },
     /* 3. XP3G_VAL0 <- 0 */
     { CMP50_REG_PCIE_XP3G_VAL0, L"XP3G_VAL0", STAGE_P_ABS,
-      0u, 0u, 0xFFFFFFFFu, 0u },
+      0u, 0u, 0xFFFFFFFFu, 0u, FALSE },
     /* 4. XP3G_OVR0 <- 1 */
     { CMP50_REG_PCIE_XP3G_OVR0, L"XP3G_OVR0", STAGE_P_ABS,
-      1u, 0u, 0xFFFFFFFFu, 1u },
+      1u, 0u, 0xFFFFFFFFu, 1u, FALSE },
     /* 5. VSEC_HIERARCHY: clear 12, set 0 */
     { 0x00088610u, L"VSEC_HIERARCHY", STAGE_P_RMW,
-      1u, 1u << 12, (1u << 12) | 1u, 1u },
+      1u, 1u << 12, (1u << 12) | 1u, 1u, FALSE },
     /* 6. CYA_0: clear 2 (DIS_G2 chicken) */
     { CMP50_REG_PCIE_CYA0, L"CYA_0", STAGE_P_RMW,
-      0u, 1u << 2, 1u << 2, 0u },
+      0u, 1u << 2, 1u << 2, 0u, FALSE },
     /* 7. LINK_CONFIG_0 MAX_RATE[19:18] <- 2 */
     { CMP50_REG_PCIE_CFG0, L"LINK_CONFIG_0", STAGE_P_RMW,
-      2u << 18, 3u << 18, 3u << 18, 2u << 18 },
+      2u << 18, 3u << 18, 3u << 18, 2u << 18, FALSE },
     /* 8. PL_LINK_RATE bits[19:18]: set 0x00040000, mask 0x00060000 —
      * Turing encoding, NOT the GA100 whole-word 0x00240036. */
     { CMP50_REG_PCIE_PL_RATE, L"PL_LINK_RATE", STAGE_P_RMW,
-      0x00040000u, 0x00060000u, 0x00060000u, 0x00040000u },
+      0x00040000u, 0x00060000u, 0x00060000u, 0x00040000u, FALSE },
 };
 
 /* Presence test on the boot ESP via the production u40x_esp_read
@@ -4385,6 +4425,59 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
               v67Phys, ucodePhys);
         return FALSE;
     }
+    if (g_stagep_bench) {
+        /* Pivot mode: every policy write rode the ONE main chain launch
+         * (unlock prefix + writes baked into the payload). Pure readback
+         * verification here — survival across GSP boot is measured by the
+         * in-OS probe, which is the actual M1 instrument. */
+        BOOLEAN all_ok = TRUE;
+        for (i = 0; i < sizeof(u40x_stage_p_writes) / sizeof(u40x_stage_p_writes[0]); i++) {
+            const StagePWrite *w = &u40x_stage_p_writes[i];
+            UINT32 rb = mmio_read32(w->addr);
+            BOOLEAN ok = (rb & w->mask) == w->expect;
+            Print(L"stage-p: %u/8 %s rb=0x%08x %s\n",
+                  (UINTN)(i + 1), w->nm, rb,
+                  ok ? L"OK" : (w->advisory ? L"LOCKED-ADVISORY" : L"MISMATCH"));
+            if (!ok && !w->advisory)
+                all_ok = FALSE;
+        }
+        Print(all_ok
+              ? L"stage-p: PIVOT VERIFY OK (strict words committed pre-GSP)\n"
+              : L"stage-p: PIVOT VERIFY FAILED (see MISMATCH lines)\n");
+        return all_ok;
+    }
+    /* Frame self-test (bench, DIAG v6): is the retargeted write#2 frame
+     * (value@0xF988, addr@0xF9A4) actually reaching a register, and in
+     * which address form? SS0 is the one register we KNOW the chain
+     * latches (0x88888888 @ CSB-style 0x00409664, host-readable at BAR0
+     * 0x82381c). A: BAR0-form addr; B: FECS-form addr. Post-run slot
+     * dump shows whether the payload re-latched our patched words at all.
+     * Restore attempt R re-latches SS0=0x88888888 for the OS boot. */
+    {
+        struct { UINT32 val; UINT32 addr; const CHAR16 *nm; } tst[] = {
+            { 0x11111111u, 0x0082381cu, L"A:SS0-BAR0-form" },
+            { 0x22222222u, 0x00409664u, L"B:SS0-FECS-form" },
+            { 0x88888888u, 0x0082381cu, L"R:restore-BAR0" },
+            { 0x88888888u, 0x00409664u, L"R:restore-FECS" },
+        };
+        UINTN t;
+        volatile UINT32 *sv = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_VALUE_OFF);
+        volatile UINT32 *sa = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_ADDR_OFF);
+        for (t = 0; t < 4; t++) {
+            UINT32 rb2;
+            *sv = tst[t].val;
+            *sa = tst[t].addr;
+            __asm__ volatile("wbinvd" ::: "memory");
+            st = booter_load_tu102_direct(wprMetaPhys, ucodePhys, band, &booterExit);
+            rb2 = mmio_read32(0x82381c);
+            Print(L"stage-p: selftest %s st=%r halt=0x%08x "
+                  L"slot-post=(0x%08x,0x%08x) SS0-rb=0x%08x %s\n",
+                  tst[t].nm, st, booterExit, *sv, *sa, rb2,
+                  rb2 == tst[t].val ? L"HIT" : L"miss");
+            if (rb2 == tst[t].val && t >= 2)
+                break;                      /* restored */
+        }
+    }
     for (i = 0; i < sizeof(u40x_stage_p_writes) / sizeof(u40x_stage_p_writes[0]); i++) {
         const StagePWrite *w = &u40x_stage_p_writes[i];
         volatile UINT32 *pv, *pa;
@@ -4394,7 +4487,10 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
         /* host read for the RMW seed: safe (diagnostic reads are the
          * xp3g/patch-04 precedent); it is the WRITE that needs privilege */
         rd = mmio_read32(w->addr);
-        wr = (w->mode == STAGE_P_ABS) ? w->set : ((rd | w->set) & ~w->clr);
+        /* RMW order: clear FIRST then set — overlap between clr and set
+         * masks (word 7/8: MAX_RATE fields) is exactly what (rd|set)&~clr
+         * got wrong in run #9 (bit18 never reached the payload value). */
+        wr = (w->mode == STAGE_P_ABS) ? w->set : ((rd & ~w->clr) | w->set);
 
         pv = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_VALUE_OFF);
         pa = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_ADDR_OFF);
@@ -4410,12 +4506,19 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
               (UINTN)(i + 1), w->nm, rd, wr, st, booterExit, rb,
               ok ? L"OK" : L"MISMATCH");
         if (!ok) {
+            if (w->advisory) {
+                Print(L"stage-p: %u/8 %s LOCKED-ADVISORY (rb=0x%08x) - "
+                      L"known TU102 pre-OS lock, chain continues\n",
+                      (UINTN)(i + 1), w->nm, rb);
+                continue;
+            }
             Print(L"stage-p: FAIL-CLOSED at write %u (%s) - policy incomplete, "
                   L"no kick, Gen2 deferred to the OS\n", (UINTN)(i + 1), w->nm);
             return FALSE;
         }
     }
-    Print(L"stage-p: POLICY_OK 8/8 readbacks verified (Stage K stays in-OS)\n");
+    Print(L"stage-p: POLICY_OK - strict words verified by readback "
+          L"(advisory locks logged; Stage K stays in-OS)\n");
     return TRUE;
 }
 #endif /* STAGE_P_GEN2 */
@@ -5135,6 +5238,31 @@ static BOOLEAN path_is_our_efi(const CHAR16 *p)
     return cmp90_eqi(base, L"50HXUNLK.EFI");
 }
 
+/* Any path with a 50HX directory segment (\EFI\50HX\...) is our own
+ * territory: bench artifacts (50HXSTAGEP/G3/U1/U4) and the production
+ * 50HXUNLK.EFI all live there. Such boot entries must NEVER enter the
+ * OS-loader ladder — llm2 2026-12-05: Boot0000 -> 50HXSTAGEP.EFI was
+ * collected as a "loader" and preloaded into RAM; the running image was
+ * 50HXG3 (different size), so the issue-#36 size check did not catch it
+ * and chainload would have StartImage'd the payload again = boot loop. */
+static BOOLEAN path_in_our_dir(const CHAR16 *p)
+{
+    CHAR16 seg[32];
+    const CHAR16 *q = p;
+    UINTN n;
+
+    for (;;) {
+        for (n = 0; *q && *q != L'\\' && n + 1 < sizeof(seg) / sizeof(seg[0]); )
+            seg[n++] = *q++;
+        seg[n] = 0;
+        if (n && cmp90_eqi(seg, L"50HX"))
+            return TRUE;
+        if (!*q)
+            return FALSE;
+        q++;                            /* skip the '\' separator */
+    }
+}
+
 static void collect_boot_order_paths(void)
 {
     static EFI_GUID gvGuid = EFI_GLOBAL_VARIABLE;
@@ -5150,6 +5278,10 @@ static void collect_boot_order_paths(void)
     st = uefi_call_wrapper(RT->GetVariable, 5, L"BootOrder", &gvGuid,
                            NULL, &sz, order);
     if (EFI_ERROR(st)) { Print(L"[preload] BootOrder: %r\n", st); return; }
+#if STAGE_P_GEN2
+    Print(L"[preload] tok: BootCurrent=%04x, BootOrder=%u entries\n",
+          current, (UINT32)(sz / sizeof(UINT16)));
+#endif
 
     for (i = 0; i < sz / sizeof(UINT16) && g_bootPathCnt < BOOT_PATH_MAX; i++) {
         CHAR16 name[9];
@@ -5162,6 +5294,9 @@ static void collect_boot_order_paths(void)
         if (EFI_ERROR(uefi_call_wrapper(RT->GetVariable, 5, name, &gvGuid,
                                         NULL, &osz, opt)))
             continue;
+#if STAGE_P_GEN2
+        Print(L"[preload] tok: read %s ok (%u bytes)\n", name, (UINT32)osz);
+#endif
         nVar++;
         if (osz < 8) continue;
         CopyMem(&attr, opt, 4);
@@ -5177,8 +5312,9 @@ static void collect_boot_order_paths(void)
             if (DevicePathType(dp) == MEDIA_DEVICE_PATH &&
                 DevicePathSubType(dp) == MEDIA_FILEPATH_DP) {
                 CHAR16 *fp = ((FILEPATH_DEVICE_PATH *)dp)->PathName;
-                CHAR16 *keep = (*fp && !path_is_our_efi(fp)) ? StrDuplicate(fp)
-                                                             : NULL;
+                CHAR16 *keep = (*fp && !path_is_our_efi(fp) &&
+                                !path_in_our_dir(fp))
+                             ? StrDuplicate(fp) : NULL;
                 if (keep) {
                     Print(L"[preload] %s -> %s\n", name, keep);
                     g_bootPaths[g_bootPathCnt++] = keep;
@@ -5429,6 +5565,11 @@ static EFI_STATUS chainload_preloaded(EFI_HANDLE ImageHandle)
 
     if (!g_bmBuf || !g_bmSize || !g_bmDp)
         Print(L"chainload-pre: preload empty\n");
+    else if (path_in_our_dir(g_bmPath))
+        /* Defense in depth: the ladder collector already skips \EFI\50HX\*,
+         * but StartImage'ing our own artifact = payload restart = loop. */
+        Print(L"chainload-pre: %s is our own territory - not StartImage-ing\n",
+              g_bmPath);
     else {
         Print(L"chainload-pre: LoadImage %s from RAM (%d bytes)...\n",
               g_bmPath, g_bmSize);
@@ -5753,10 +5894,25 @@ diag_done: ;
 static int u40x_enable_bar(void)
 {
     INTN enc = u40x_enc_found;
-    UINT32 cmd = u40x_pci_rbdf(gBus, gDev, gFn, 0x04, enc);
-    UINT32 bar0 = u40x_pci_rbdf(gBus, gDev, gFn, 0x10, enc);
+    UINT32 cmd, bar0;
     UINT32 bar0hi = 0;
     UINT32 type;
+
+#if STAGE_P_GEN2
+    /* M1 run #2 (llm2 2026-12-05 21:45): log ended right after "sweep hit",
+     * so the wedge window is these CF8 reads — the sweep read the same
+     * device's id via the same path ms earlier. Token every step. */
+    Print(L"[bar] tok: enter enc=%d bdf=%02x:%02x.%x\n", (INTN)enc,
+          (INTN)gBus, (INTN)gDev, (INTN)gFn);
+#endif
+    cmd = u40x_pci_rbdf(gBus, gDev, gFn, 0x04, enc);
+#if STAGE_P_GEN2
+    Print(L"[bar] tok: cmd@0x04 = 0x%08x\n", cmd);
+#endif
+    bar0 = u40x_pci_rbdf(gBus, gDev, gFn, 0x10, enc);
+#if STAGE_P_GEN2
+    Print(L"[bar] tok: bar0@0x10 = 0x%08x\n", bar0);
+#endif
 
     if (cmd == 0xFFFFFFFFu || bar0 == 0xFFFFFFFFu) {
         Print(L"[40HX bar] config read failed (cmd=0x%08x bar0=0x%08x)\n",
@@ -5780,9 +5936,183 @@ static int u40x_enable_bar(void)
     Print(L"[40HX bar] cmd=0x%08x BAR0=0x%08x gBar0Base=0x%08x (enc=%d)\n",
           cmd, bar0, gBar0Base, (INTN)enc);
     u40x_pci_wbdf(gBus, gDev, gFn, 0x04, cmd | 0x6u, enc);  /* MEM | BUS_MASTER */
+#if STAGE_P_GEN2
+    Print(L"[bar] tok: wbdf cmd|0x6 done\n");
+#endif
     cmd = u40x_pci_rbdf(gBus, gDev, gFn, 0x04, enc);
+#if STAGE_P_GEN2
+    Print(L"[bar] tok: cmd re-read = 0x%08x\n", cmd);
+#endif
     Print(L"[40HX bar] command after |=0x6 = 0x%08x\n", cmd);
     return (cmd & 0x6u) == 0x6u ? 0 : -4;
+}
+
+/* Walk the parent-bridge chain above the card via CF8 and set MEM|BUS_MASTER
+ * on every ancestor. Linux maintains BME for the whole device path; UEFI
+ * firmware on many boards leaves an intermediate switch bridge with
+ * BusMaster OFF — MMIO still forwards (so all BAR0 traffic and the config
+ * sweep look healthy) but device-ORIGINATED DMA (the booter's staging
+ * reads, FWSEC blob fetch) never reaches host RAM. llm2 new board
+ * 2026-12-05 runs #3/#4: card behind c0:03.1 (primary=c0, secondary=c4),
+ * payload never touched it: FWSEC WPR2 REJECT + tu102 halt 0x89,
+ * ZERO-DMA fingerprint, deterministic across cold boots. */
+static void u40x_enable_upstream_bridges(void)
+{
+    INTN const enc = u40x_enc_found;
+    UINTN bus = gBus;
+    INTN hops;
+
+    for (hops = 0; hops < 8 && bus != 0; hops++) {
+        UINTN b, d, f, fb = 0, fd = 0, ff = 0;
+        int found = 0;
+        UINT32 hdr, b18, cmd;
+
+        for (b = 0; b < bus && !found; b++) {
+            for (d = 0; d < 32 && !found; d++) {
+                for (f = 0; f < 8 && !found; f++) {
+                    hdr = u40x_pci_rbdf(b, d, f, 0x0C, enc);
+                    if (hdr == 0xFFFFFFFFu)
+                        continue;
+                    if (((hdr >> 16) & 0x7Fu) != 1u)      /* not a bridge */
+                        continue;
+                    if ((((u40x_pci_rbdf(b, d, f, 0x18, enc)) >> 8) &
+                         0xFFu) != (UINT32)bus)
+                        continue;
+                    fb = b; fd = d; ff = f;
+                    found = 1;
+                }
+            }
+        }
+        if (!found) {
+            Print(L"[upbr] no parent bridge for bus %02x - stop\n",
+                  (INTN)bus);
+            return;
+        }
+        b18 = u40x_pci_rbdf(fb, fd, ff, 0x18, enc);
+        cmd = u40x_pci_rbdf(fb, fd, ff, 0x04, enc);
+        if (cmd == 0xFFFFFFFFu) {
+            Print(L"[upbr] %02x:%02x.%x config read failed - stop\n",
+                  (INTN)fb, (INTN)fd, (INTN)ff);
+            return;
+        }
+        Print(L"[upbr] %02x:%02x.%x pri=%02x sec=%02x cmd=0x%08x",
+              (INTN)fb, (INTN)fd, (INTN)ff, (INTN)(b18 & 0xFFu),
+              (INTN)((b18 >> 8) & 0xFFu), cmd);
+        if ((cmd & 0x6u) != 0x6u) {
+            u40x_pci_wbdf(fb, fd, ff, 0x04, cmd | 0x6u, enc);
+            Print(L" -> |=0x6 = 0x%08x\n",
+                  u40x_pci_rbdf(fb, fd, ff, 0x04, enc));
+        } else
+            Print(L" (already on)\n");
+        bus = b18 & 0xFFu;                        /* climb */
+    }
+}
+
+/* Second zero-DMA vector on modern boards: firmware leaves AMD-Vi ENABLED
+ * ("IOMMU" / Kernel-DMA-Protection) with no device-table entry for the
+ * GPU, so every device-originated DMA aborts in the UEFI phase (MMIO
+ * unaffected — same misleading picture as the bridge-BME case). We walk
+ * the ACPI tables, dump each IVHD's control register, and with the ESP
+ * marker \50hx_iommu_off.txt present also clear IommuEn before booter
+ * DMA. Marker-gated = bench-safe (Linux re-inits the IOMMU from scratch);
+ * no marker = pure logging. Field layout per struct ivhd_header,
+ * drivers/iommu/amd: len@+2 devid@+4 cap_ptr@+6 mmio_phys@+8; register
+ * window = mmio_phys + cap_ptr, Control@0x18 bit0=IommuEn. */
+#define U40X_IOMMU_OFF_MARKER L"\\50hx_iommu_off.txt"
+
+static void u40x_iommu_probe(EFI_HANDLE IH)
+{
+    static EFI_GUID acpi20_guid = { 0x8868e871, 0xe4f1, 0x11d3,
+        { 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81 } };
+    static EFI_GUID acpi10_guid = { 0xeb9d2d30, 0x2d88, 0x11d3,
+        { 0x9a, 0x1a, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d } };
+    UINTN i, j, off, n;
+    UINT64 rsdp = 0, sdt = 0, ivrs = 0;
+    BOOLEAN isX, haveIvrs = FALSE, haveDmar = FALSE, offWant = FALSE;
+    char junk[8];
+    UINTN len = 0;
+
+    for (i = 0; i < gST->NumberOfTableEntries; i++) {
+        if (CompareGuid(&gST->ConfigurationTable[i].VendorGuid, &acpi20_guid) ||
+            CompareGuid(&gST->ConfigurationTable[i].VendorGuid, &acpi10_guid)) {
+            rsdp = (UINT64)(UINTN)gST->ConfigurationTable[i].VendorTable;
+            break;
+        }
+    }
+    if (!rsdp) {
+        Print(L"[iommu] no ACPI RSDP in config tables - probe skipped\n");
+        return;
+    }
+    if (((UINT8 *)(UINTN)rsdp)[15] >= 2)
+        sdt = *(volatile UINT64 *)((UINTN)rsdp + 24);
+    else
+        sdt = *(volatile UINT32 *)((UINTN)rsdp + 16);
+    if (!sdt) {
+        Print(L"[iommu] RSDP has no SDT pointer - probe skipped\n");
+        return;
+    }
+    isX = (CompareMem((VOID *)(UINTN)sdt, "XSDT", 4) == 0);
+    {
+        UINT32 sdtLen = *(volatile UINT32 *)((UINTN)sdt + 4);
+        for (j = 0; j + (isX ? 8u : 4u) <= sdtLen - 36u && j < 128; j++) {
+            UINT64 tab = isX ? *(volatile UINT64 *)((UINTN)sdt + 36 + j * 8)
+                             : *(volatile UINT32 *)((UINTN)sdt + 36 + j * 4);
+            if (!tab)
+                continue;
+            if (CompareMem((VOID *)(UINTN)tab, "IVRS", 4) == 0) {
+                ivrs = tab;
+                haveIvrs = TRUE;
+                break;
+            }
+            if (CompareMem((VOID *)(UINTN)tab, "DMAR", 4) == 0)
+                haveDmar = TRUE;
+        }
+    }
+    if (!haveIvrs) {
+        Print(L"[iommu] no IVRS table%s - AMD-Vi auto-probe n/a\n",
+              haveDmar ? L" (Intel VT-d DMAR present; probe TODO)" : L"");
+        return;
+    }
+    offWant = u40x_esp_read(IH, U40X_IOMMU_OFF_MARKER, junk, sizeof(junk), &len);
+    Print(L"[iommu] IVRS found; %s %s\n", U40X_IOMMU_OFF_MARKER,
+          offWant ? L"present - clearing IommuEn" : L"absent - log only");
+    off = 48;                                     /* header 36 + 8 + 4 */
+    {
+        UINT32 total = *(volatile UINT32 *)((UINTN)ivrs + 4);
+        for (n = 0; n < 8 && off + 0x10 <= total; n++) {
+            UINT8 type = ((UINT8 *)(UINTN)ivrs)[off];
+            UINT16 hlen = *(volatile UINT16 *)((UINTN)ivrs + off + 2);
+            UINT16 devId = *(volatile UINT16 *)((UINTN)ivrs + off + 4);
+            UINT16 capPtr = *(volatile UINT16 *)((UINTN)ivrs + off + 6);
+            UINT64 mmio = *(volatile UINT64 *)((UINTN)ivrs + off + 8);
+            UINT64 ctrl;
+
+            if (hlen < 0x10 || off + hlen > total)
+                break;
+            if (type == 0x10u || type == 0x11u || type == 0x12u ||
+                type == 0x40u || type == 0x48u) {
+                UINT64 win = mmio + capPtr;
+                if (win && win < 0xF0000000ull) {
+                    ctrl = *(volatile UINT64 *)((UINTN)win + 0x18);
+                    Print(L"[iommu] IVHD%u type=0x%02x dev=%04x mmio=0x%lx+cap=0x%x ctrl=0x%016lx IommuEn=%u DevTab.V=%u\n",
+                          (INTN)n, (INTN)type, (INTN)devId, mmio,
+                          (INTN)capPtr, ctrl, (INTN)(ctrl & 1u),
+                          (INTN)(*(volatile UINT64 *)((UINTN)win) & 1u));
+                    if ((ctrl & 1u) && offWant) {
+                        *(volatile UINT64 *)((UINTN)win + 0x18) = ctrl & ~1ull;
+                        Print(L"[iommu] IVHD%u IommuEn cleared (rb ctrl=0x%016lx)\n",
+                              (INTN)n,
+                              *(volatile UINT64 *)((UINTN)win + 0x18));
+                    }
+                } else
+                    Print(L"[iommu] IVHD%u type=0x%02x bad mmio=0x%lx\n",
+                          (INTN)n, (INTN)type, mmio);
+            } else
+                Print(L"[iommu] IVHD%u type=0x%02x - not parsed\n",
+                      (INTN)n, (INTN)type);
+            off += hlen;
+        }
+    }
 }
 
 /* 84MB 全零 dummy fw（无磁盘依赖；unlock_v2 同款 fallback） */
@@ -6254,18 +6584,34 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
          * path that must succeed. The call was lost when the 90HX branch was
          * dropped (fffb5b9), which left every boot on the hangy fallback. */
         preload_os_loader(ImageHandle);
+#if STAGE_P_GEN2
+        Print(L"[preload] os-loader phase: done\n");
+#endif
 
     /* ---------- [1] 找卡（黑盒 fast-probe + 有界） ---------- */
     if (!u40x_find_gpu()) {
         Print(L"[50HX] GPU not found; abort\n");
         return returnToGrub ? EFI_SUCCESS : EFI_NOT_FOUND;
     }
+#if STAGE_P_GEN2
+    Print(L"[1] find-gpu: done enc=%d %02x:%02x.%x\n", (INTN)u40x_enc_found,
+          (INTN)gBus, (INTN)gDev, (INTN)gFn);
+#endif
 
     /* ---------- [2] BAR0 enable ---------- */
+#if STAGE_P_GEN2
+    Print(L"[2] enable-bar: begin\n");
+#endif
     if (u40x_enable_bar()) {
         Print(L"[50HX] BAR enable failed; abort\n");
         return returnToGrub ? EFI_SUCCESS : EFI_DEVICE_ERROR;
     }
+    /* zero-DMA guard: bridge BusMaster ON for the whole path BEFORE any
+     * booter DMA (see u40x_enable_upstream_bridges comment) */
+    u40x_enable_upstream_bridges();
+    /* second zero-DMA vector: AMD-Vi left enabled by firmware (log-only
+     * unless \50hx_iommu_off.txt marker on ESP) */
+    u40x_iommu_probe(ImageHandle);
     /* ---------- [2a] reset-scratch canary read + classify (row B2-P3,
      * gtuu-mining ticket 16) ----------
      * Earliest point where BAR0 reads MEAN anything (the cmd |= 6 in
@@ -6283,24 +6629,41 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
         goto done;
     }
     /* ---------- [2c] self-attestation + live-PROM gate (rows U5+U6) ---------- */
+#if STAGE_P_GEN2
+    Print(L"[2c] attest-assets: begin\n");
+#endif
     if (!u40x_attest_assets()) {
         Print(L"[50HX] ASSET ATTESTATION FAILED — this EFI is corrupt or stale; refuse unlock, chainload untouched\n");
         goto done;
     }
+#if STAGE_P_GEN2
+    Print(L"[2c] attest-assets: PASS\n");
+    Print(L"[2c] prom-gate: begin\n");
+#endif
     if (!u40x_prom_gate(ImageHandle)) {
         Print(L"[50HX] PROM GATE REFUSED — VBIOS differs from pin; unlock skipped, chainload untouched\n");
         goto done;
     }
+#if STAGE_P_GEN2
+    Print(L"[2c] prom-gate: PASS\n");
+    Print(L"[2c] detect-fb-size: begin\n");
+#endif
     /* Detect the card SKU from the WPR2 the VBIOS POST latched (10 GiB vs 20 GiB).
      * Must happen before any code path that consumes g_fbSize / g_frtsOffset
      * (build_wpr_meta below, fwsec_boot_gsp_50hx in step [8b]). Cold POST with
      * no VBIOS FWSEC keeps the 10 GiB defaults — same fallback as before. */
     detect_fb_size(ImageHandle);
+#if STAGE_P_GEN2
+    Print(L"[2c] detect-fb-size: done\n");
+#endif
 #ifdef VBIOS_DUMP
     u40x_vbios_dump();          /* v65: after BAR enable; -> \50hx_vbios.bin */
 #endif
 
     /* ---------- [3] BOOT0 芯片verify ---------- */
+#if STAGE_P_GEN2
+    Print(L"[3] boot0-read: begin\n");
+#endif
     boot0 = mmio_read32(0x00000000UL);
     Print(L"[50HX] BOOT0=0x%08x (expect arch 0x16<<24 = TU10x)\n", boot0);
     if ((boot0 & 0xFF000000u) != 0x16000000u && boot0 != 0x0FFFFFFFu) {
@@ -6373,6 +6736,20 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     Status = alloc_fwsec_buffer((V67_SIZE + 0xFFFu) >> 12, &v67Phys);
     if (EFI_ERROR(Status)) { Print(L"[50HX] alloc v67: %r\n", Status); goto done; }
     CopyMem((VOID *)(UINTN)v67Phys, v67_payload_bin, V67_SIZE);
+#if STAGE_P_GEN2
+    /* bench switch (marker on ESP): pivot payload for single-launch M1 */
+    g_stagep_bench = u40x_stage_p_marker(ImageHandle);
+    if (g_stagep_bench) {
+        if ((UINTN)(v67_payload_stagep_bin_end - v67_payload_stagep_bin)
+                == V67_SIZE) {
+            CopyMem((VOID *)(UINTN)v67Phys, v67_payload_stagep_bin, V67_SIZE);
+            Print(L"[50HX] v67: BENCH pivot payload active (single-launch Stage-P)\n");
+        } else {
+            g_stagep_bench = FALSE;
+            Print(L"[50HX] v67: bench blob size mismatch - stock kept\n");
+        }
+    }
+#endif
     /* v61: **不再 low-copy 到 <4GB**。869 行comment（v2.63 实测，lock卡 40HX）：
      * "booter 从 sysmem 读 WPR meta/V67——<4GB read被lock (exit 0x91)"。
      * driver TU102 (kgspExecuteBooterLoad_TU102) 用 mailbox0/1 = LO32/HI32

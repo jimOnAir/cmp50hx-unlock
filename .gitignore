@@ -16,3 +16,6 @@ native/cmp50hx
 __pycache__/
 efi-unlock/blobs/assets.sha256
 .vagrant/
+efi-unlock/blobs/v67_payload_stagep.bin
+efi-unlock/blobs/*.manifest.txt
+efi-unlock/50HXDIAG.EFI

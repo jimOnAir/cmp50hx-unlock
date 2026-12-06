@@ -48,9 +48,15 @@ gcc -c -O2 -fno-stack-protector -fpic -ffreestanding \
     -o sha256.o sha256.c
 
 echo "=== 1c. asset manifest (attested by the app at boot; row U6) ==="
+# STAGE_P_GEN2 bench builds only: if the falcgen-pivot bench payload is
+# present, attest it too (regeneration command: STAGE-P-NOTES.md §7).
+BENCH_BLOB=""
+if echo "${EXTRA_CFLAGS:-}" | grep -q STAGE_P_GEN2 && [ -f blobs/v67_payload_stagep.bin ]; then
+    BENCH_BLOB=v67_payload_stagep.bin
+fi
 ( cd blobs && sha256sum v67_payload.bin booter_ucode_prod.bin booter_ucode_dbg.bin \
     gsp_rm_boot_dbg.bin fwsec_50hx_prod.bin fwsec_50hx_dbg.bin \
-    sec2_ucode_vbios_49.bin sec2_ucode_vbios_89.bin bl_gsp_tu102.bin > assets.sha256 )
+    sec2_ucode_vbios_49.bin sec2_ucode_vbios_89.bin bl_gsp_tu102.bin $BENCH_BLOB > assets.sha256 )
 
 echo "=== 2. embed blobs ==="
 # Debian/Ubuntu gnu-efi archives hold ELF objects, so the whole link is ELF
@@ -89,6 +95,10 @@ embed bl_gsp_tu102.bin        gsp_bl_tu102
 OBJS="$OBJ sha256.o v67_payload_bin.o assets_sha256_bin.o booter_ucode_dbg.o booter_ucode_prod.o \
 gsp_rm_boot_dbg.o fwsec_50hx_prod_bin.o fwsec_50hx_dbg_bin.o \
 sec2_ucode_vbios_49.o sec2_ucode_vbios_89.o gsp_bl_tu102.o"
+if [ -n "$BENCH_BLOB" ]; then
+  embed v67_payload_stagep.bin v67_payload_stagep_bin
+  OBJS="$OBJS v67_payload_stagep_bin.o"
+fi
 
 echo "=== 3. link ==="
 ld -nostdlib -znocombreloc -T "$EFI_LIB/elf_x86_64_efi.lds" -shared -Bsymbolic \
