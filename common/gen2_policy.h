@@ -184,7 +184,8 @@ _Static_assert(GEN2_POLICY_COUNT == 8, "Turing Gen2 set is 8 words");
  * "Payload-resolve" vector = the last recorded read of each word before
  * the pivot payload's statics were resolved (v7/v8). Per-row provenance:
  * rows 0-1 from the stage-p chain's own rd= log lines (runs #6-#8); rows
- * 4-7 from the OS-context BAR0 probe 2026-12-06 (probe/remote-probe);
+ * 4-7 from the OS-context BAR0 probe 2026-12-06
+ * (work/m1-evidence/probe-20261206-casual-boot-bar0.txt);
  * CFG0 0x800c5800 additionally matches the community before_policy reads
  * (Cyridd CPU_RM_PCIE_GEN2.md:268) — stable across contexts. */
 #define GEN2_SEED_PAYLOAD_RESOLVE_NAME "payload-resolve-2026-12-05/06"
