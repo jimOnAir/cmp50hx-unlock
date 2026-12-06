@@ -148,7 +148,10 @@
 
 enum stagep_mode {
 	STAGEP_ABS = 0, /* value = set;                  rb == set         */
-	STAGEP_RMW = 1, /* value = (rd|set) & ~clr; (rb&mask)==(expect&mask) */
+	STAGEP_RMW = 1, /* value = (rd & ~clr) | set; (rb&mask)==(expect&mask)
+	                 * (clear-then-set: set/clr masks DO overlap on the
+	                 *  MAX_RATE fields — (rd|set)&~clr lost bit18 live,
+	                 *  llm2 2026-12-06, same bug fixed in EFI executor) */
 };
 
 struct stagep_word {
@@ -506,7 +509,9 @@ static int stagep_verify(const struct pci_device *pd, const void *bar0,
  * verifying). For every Stage-P word that mismatched (gate excluded —
  * gate_open_check owns that one) write it back through BAR0 exactly as
  * the EFI Stage-P chain does: ABS words get `set`, RMW words get
- * `(rd|set) & ~clr`, using the per-word masks/set/clr/expect mirrored
+ * `(rd & ~clr) | set` (clear BEFORE set — the MAX_RATE words' set/clr
+ * masks overlap; (rd|set)&~clr drops the set bits — run #10 datum),
+ * using the per-word masks/set/clr/expect mirrored
  * from u40x_stage_p_writes[]. Per-word write -> readback -> log
  * word=... repaired=1/0. Returns the number of words still wrong (only
  * then do we fail-closed; a fused-off chicken bit cannot be forced).
@@ -528,7 +533,7 @@ static int stagep_repair(const struct pci_device *pd, void *bar0)
 			continue;
 		mismatched++;
 		wrote = (w->mode == STAGEP_ABS) ? w->set
-						: ((val | w->set) & ~w->clr);
+						: ((val & ~w->clr) | w->set);
 		bar0_w32(bar0, w->off, wrote);
 		rb = bar0_r32(bar0, w->off);
 		ok = (rb & w->mask) == (w->expect & w->mask);

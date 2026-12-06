@@ -12,7 +12,8 @@
 # gate-closed-skip, policy-mismatch-fail (fail-closed, zero writes),
 # happy-path with and without LTSSM kick, retrain timeout, bad usage
 # (the original 10); repair mode re-applies exactly the mismatched
-# Stage-P words (per-word md5 proof), gate_locked skip (write-rejecting
+# Stage-P words (per-word md5 proof), including the OVERLAPPING
+# set/clr-mask regression (MAX_RATE words, llm2 2026-12-06), gate_locked skip (write-rejecting
 # gate watcher), gate re-open success, target clamp 3->2 (fake
 # LNKCAP=Gen2), step-down 3->2 retry on no-training, step-down
 # exhaustion at the Gen2 floor and the --allow-gen1 Gen1 floor,
@@ -259,6 +260,31 @@ for off in $STAGEP_OFFS; do
 	i=$((i + 1))
 done
 report $rc "repair-mode: exactly the mismatched words re-written, then pass" "rc=$RC"
+
+# --- 11b. repair mode, OVERLAPPING set/clr masks: clear-then-set ------------
+# llm2 2026-12-06 live datum: with the (rd|set)&~clr order the MAX_RATE
+# words self-clobber (bit18 never reaches the wire): LINK_CONFIG_0 came
+# back wrote=0x80005800 / PL_LINK_RATE wrote=0x00100036, repaired=0, and
+# the whole kick fail-closed on still_bad=2. Correct order is
+# (rd & ~clr) | set -> 0x80085800 / 0x00140036. Seeds below are the real
+# GSP-RM factory reverts observed post-boot.
+new_tree overlap --policy-ok --stagep 0x8c040 0x800c5800 --stagep 0x8c1c0 0x00120036
+start_watcher
+run_tool GEN2_GATE_TIMEOUT_MS=200 GEN2_RETRAIN_TIMEOUT_MS=3000 "$TOOL"
+stop_watcher
+rc=0
+[ "$RC" -eq 0 ] || rc=1
+log_has "$LOG" "event=repair bdf=$GPU_BDF word=LINK_CONFIG_0 addr=0x0008c040" || rc=1
+log_has "$LOG" "wrote=0x80085800 readback=0x80085800 repaired=1" || rc=1
+log_has "$LOG" "wrote=0x00140036 readback=0x00140036 repaired=1" || rc=1
+log_has "$LOG" "event=repair_summary bdf=$GPU_BDF mismatched=2 repaired=2 still_bad=0" || rc=1
+log_has "$LOG" "result=pass_retrain" || rc=1
+# on-wire check (byte_at is 0-based little-endian): LINK_CONFIG_0
+# [MAX_RATE]=2 (bit19 set, bit18 clear), PL_LINK_RATE[19:18]=0x40000
+# (bit18 set, bit17 clear) — both land in byte index +2 of the word
+[ $(( $(byte_at "$GPU_R0" $((0x8c040 + 2))) & 0x0c )) -eq $((0x08)) ] || rc=1
+[ $(( $(byte_at "$GPU_R0" $((0x8c1c0 + 2))) & 0x06 )) -eq $((0x04)) ] || rc=1
+report $rc "repair-mode: overlapping set/clr masks (MAX_RATE) clear-then-set" "rc=$RC"
 
 # --- 12. repair mode, gate fused shut: gate_locked SKIP, zero writes ---------
 # The gate watcher keeps 0x8e1b0 at 0 (hardware rejecting the host

@@ -1,5 +1,13 @@
 # RUNBOOK — M1 / M2 bench procedure (gen2-kick)
 
+> **STATUS 2026-12-06: M1 answered YES-PARTIAL (5/8 words survive GSP
+> boot; link-speed trio reverted → repair needed), M1-R GREEN live on
+> llm2: repair → `still_bad=0` → `pass_retrain verdict=gen2` (LNKSTA
+> 5GT/s x16 both ends, 0 Xid). Full per-word evidence + run history:
+> `docs/cmp90hx/uefi-migration-verdict.md` §"M1 bench run log". Note the
+> repair-RMW overlap fix (`(rd&~clr)|set`) + mock 21/21 — rebuild the
+> tool from current source before benching.
+
 Scope: the two first rows of the bench matrix in
 `docs/cmp90hx/uefi-migration-verdict.md` §"Bench matrix". Everything here
 runs fully offline-buildable; only the M1/M2 windows themselves need the
