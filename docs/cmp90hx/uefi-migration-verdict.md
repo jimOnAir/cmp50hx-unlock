@@ -82,11 +82,140 @@ Three-stage split mirroring patch 04's own structure:
 
 | # | Question | Method | Go/stop |
 |---|---|---|---|
-| M1 | Do Stage P writes survive GSP boot on 50HX? | EFI payload writes + NO kick/TLS; post-boot read all 8 via gpu-peek-class BAR0 read + `lspci -vv` | survives → full-UEFI Gen2 viable; else Stage P shrinks to gate-open only + more moves to service. **Prior updated 2026-12-05:** Zagitta PR #378 (90HX Gen2 pass, live on open 620.73.04): "GSP-RM re-programs the link back to Gen1 during its own init, so the pass is repeated after nvidia has bound the card" — expect M1 = re-apply needed; **DONE 2026-12-05 — gen2-service v2**: repair mode re-writes all 8 policy words post-bind (gate re-open once, fail-closed `skip_gate_locked`), `--target-gen` + capability-min + step-down (LNKSTA-only), Zagitta timing (`--wait-driver`, 30 s apply delay, bounded retries); mock suite 20/20 (verified 3× runs) |
+| M1 | Do Stage P writes survive GSP boot on 50HX? | EFI payload writes + NO kick/TLS; post-boot read all 8 via gpu-peek-class BAR0 read + `lspci -vv` | **ANSWERED 2026-12-06 (runs #9/#10): YES-PARTIAL — 5/8 survive GSP boot intact (XP3G_PLM0 gate `0xffffffff`, XP3G_VAL0/OVR0, VSEC_HIERARCHY, CYA_0); the link-speed trio (PRIV_MISC_1/LINK_CONFIG_0/PL_LINK_RATE) is reprogrammed by GSP-RM during its own init → Stage-K post-bind re-apply REQUIRED for those three (as designed). Full chain GREEN same session: UEFI Stage-P (pivot single-launch) → Stage-K repair+mismatch=0 → kick/TLS/RL → `verdict=gen2` LNKSTA 5GT/s x16 both ends, 0 Xid. Blockers killed en route: bridge-BME-off (new-board zero-DMA), payload-slot layout (guard/gadget), `(rd|set)&~clr` RMW overlap (gen2-kick; native/gen2.c always correct), WPR2-up terminal (driver probe refusal).** Earlier priors kept for provenance: Zagitta PR #378 ("pass repeated after bind"); gen2-service v2 mock suite 20/20 → **21/21 now (overlap regression added)** |
 | M2 | Does bridge TLS + RL retrain from in-OS service land Gen2 on 20 GB x16 boards? | service on rjohny55-class board config; LnkSta-only acceptance | their 4-card Gen2 x16 precedent says yes |
 | M3 | Stock-driver P2P via registry dwords on 610.57.04 50HX? | `NVreg_RegistryDwords="RMDynBar1P2PEnable=1;RMDisableFeatureDisablement=1"` + p2pBandwidthLatencyTest; NEVER combine with Gen2 keys (GSP-boot poison, findings 2026-08) | passes → patches 06/07 scope shrinks |
 | M4 | GA102 `220d` payload on llm2 (six-write grammar + per-card MAGIC_D + 20-series-NO-FLR vs 30-series-FLR semantics) | port `efi-gen2-port-plan.md` ticket 04 window against their canary-pre proof template | kills 7–8 min ladder |
 | M5 | Pre-OS full-kick arm per host (marker-gated) | only after M1/M2 | optional tier |
+
+### M1 bench run log (llm2 .58, 2026-12-05/06)
+
+| Run | Artifact | Verdict | Evidence |
+|---|---|---|---|
+| #1 | `50HXSTAGEP.EFI` gate-ON v1 (`21fc4565`), marker present, one-shot BootNext=0000 | **WEDGED** — ESP log ends at `PREFLIGHT ok` (`unlock50x_v1.c:1791`), zero `stage-p:` tokens; post-boot probe = clean baseline (`fail_stagep bad_words=5`, gate `0xffffff8f`, `XP3G_OVR0=0`) → no Stage-P word ever committed. M1 undecided-by-wedge, **not** M1-NO-by-revert. | ESP `/boot/efi/50hx_log.txt` (overwritten by run #2) |
+| #2 | `50HXG3.EFI` gate-OFF baseline (`8237b24b`, byte-identical to the November chainload-reaching build), one-shot BootNext=0001 | **WEDGED EARLIER** — log ends at `sweep hit enc=2 c4:00.0`, before the first `[40HX bar]` print → wedge window = the two CF8 config reads inside `u40x_enable_bar` (cmd@0x04, bar0@0x10), same CF8 path that read the id ms earlier. Also: preload ladder collected `Boot0000→50HXSTAGEP.EFI` as an "OS loader" and RAM-loaded it (issue-#36 size check missed it: running 50HXG3 = 1622542 B vs loaded STAGEP = 1624597 B) → had the unlock completed, chainload would StartImage the payload again = **boot-loop mechanism found**. | `work/m1-evidence/log-run-20261205T2145.txt` (690 B) + `/root/m1-evidence/` on .58 |
+
+Run #2 open observations (DIAG v2 tokens will answer): preload reported
+`BootOrder: 2 entries … 2 loader path(s)` while only one `->` line made it
+into the log (count matches a scan over {Boot0000, Boot0003}; the second
+line missing = log-writer quirk under stall), and the runtime BootOrder
+did not match the configured `0003,0002` — firmware NVRAM reorder
+unexplained. A `[+1000ms]` stall sits inside the preload NVRAM loop
+(boards with known NVRAM-write hangs; comments at `collect_boot_order_paths`).
+
+**Verdict #1+#2:** the wedge is not gate-ON-arm specific (byte-identical
+November baseline wedges, in a *different* window) → platform/card-state
+dependent, non-deterministic. Fixes landed (unconditional, both arms):
+
+1. `path_in_our_dir()` — the loader ladder never accepts a path with a
+   `50HX` directory segment; chainload refuses StartImage of own territory
+   (defense in depth). Kills the loop mechanism regardless of NVRAM order.
+2. DIAG v2 tokens (`#if STAGE_P_GEN2` only): preload per-entry
+   GetVariable tokens (the +1000 ms NVRAM stall), `enable_bar`
+   enter/cmd@0x04/bar0@0x10/wbdf/re-read, `find-gpu done` /
+   `enable-bar begin` boundaries, plus the `[2c]` section tokens from
+   run #1's wedge window.
+
+**DIAG v2 state:** `efi-unlock/50HXDIAG.EFI` sha256 `3343f0de…`, deployed
+to ESP `/boot/efi/EFI/50HX/50HXDIAG.EFI`, marker present, one-shot
+`BootNext=0000`, standing `BootOrder=0003,0002`; stale NVRAM entries
+`50HXSTAGEP`/`50HXG3BASE` removed (firmware-reorder loop risk). Gate-OFF
+rebuild `516815c4…` = November baseline + fixes, zero token leak.
+
+| Run #3 | DIAG v2 (`3343f0de`, gate-ON + all tokens), cold PSU 30 s, one-shot | **NO WEDGE — full 26 s pass, chainload to shim, host booted.** Ladder fix verified live (`0 loader path(s)` from our entries, shim RAM-loaded, `StartImage shimx64.efi`). Cold card state (`CANARY verdict=power-cycle`, gate `0xffffff8f`). But **booter failed**: FWSEC `WPR2 REJECT after 5000ms` + `ZERO-DMA FINGERPRINT` (post-STARTCPU `desc rb: ffffffff`, IMEM all-1s); tu102 both attempts `halt=0x89 staging-undelivered`; BAND-LOW fallback FLR wedged MMIO (`0xffffffff`) until OS re-init — and per standing constraint **20-series must NOT FLR**, that fallback is wrong for 50HX. Not unlocked → `is_unlocked()` gate → **Stage-P skipped by design** (`[gen2] not attempted` = the else-branch print at :6820). | `work/m1-evidence/log-run-20261205T2202-diag-v2.txt` (18915 B) + `/root/m1-evidence/log-run-20261205T2202.txt` |
+
+**Architecture fact (run #3):** Stage-P call sits inside `if (is_unlocked())`
+(~:6730) — M1 is only reachable when the booter transaction SUCCEEDS on the
+card first. Bench dependency chain: booter OK → Stage-P 8 writes → chainload
+→ in-OS probe.
+
+**Booter regression evidence (Nov 1 `50hx_log_u1/_u4.txt`):** same host, same
+GSP reset state (`post-STARTCPU cpuctl=0 hwcfg=0x40420100 hwcfg2=0x7f7`
+identical), but November had `desc rb: dead5ec2` + `WPR2 UP after 0ms` +
+`*** UNLOCKED (SS0=0x88888888 SS1=0x8) ***` at +6 s. Card-side DMA worked in
+November (blob/meta also ≥4G — `0x12082c000`/`0x11f82b000`; the
+"≥4G band" theory is dead). Platform facts changed since: BAR0 `f8000000` →
+`f9000000`, NVRAM quirks (+1 s GetVariable stall, BootOrder rewrites).
+Under Linux now: driver binds, GSP RPCs (DMA-heavy) fine, Xid 0, AER clean —
+so the DMA stall is UEFI-phase-specific and possibly stochastic (matches
+the non-reproducing wedge of runs #1/#2 — all three wedges/0x89 differ per
+boot). Run #4 = same artifact, immediate repeat → separates
+stochastic-state from deterministic-regression.
+
+**BREAKTHROUGH (runs #4/#5, 2026-12-05 22:19/22:30).** User disclosed llm2
+got a **different motherboard** since November — the booter had NEVER run
+on this board (Nov `UNLOCKED` = old board). Run #4 = byte-identical
+fingerprint to #3 → deterministic. Run #5 (`DIAG v3`, `695f124d`) added
+`u40x_enable_upstream_bridges()`: generic CF8 parent-chain walk (any slot,
+direct root port or cascaded bridges, ≤8 hops) setting `MEM|BUS_MASTER` —
+found `c0:03.1` (secondary=c4) with **BusMaster OFF** (`cmd=0x001003` →
+`0x001007`) → **`WPR2 UP after 0ms`**, `*** UNLOCKED ***` at +9 s: first
+unlock on this board. Root cause was neither IOMMU (no IVRS on this board)
+nor memory band — **UEFI firmware leaves the switch bridge's BME off**:
+MMIO forwards (every earlier probe looked healthy), device-originated DMA
+dies. Linux sets BME path-wide, which is why in-OS always worked.
+`[iommu]` probe shipped same build: IVRS absent → AMD-Vi auto-disable
+(`\50hx_iommu_off.txt` marker) stayed dormant; Intel DMAR detection logs.
+
+**Stage-P first contact (run #5):** marker present → chain ran →
+`1/8 XP3G_PLM0 wrote=0xffffffff st=0 halt=0 rb=0xffffff8f MISMATCH` →
+fail-closed, no kick, clean chainload. The privileged booter write
+EXECUTED (st=0) but bits 4-6 of `0x8e1b0` refuse to take — matching our
+OWN prior doctrine: `kernel-hypothesis.md` CORRECTION 2026-11-01 ("XP3G_PLM
+never opens on llm2" for the booter-gated site) and `efi-gen2-port-plan.md`
+#48 ("Pre-OS Gen2 on TU102 is dead"; upstream Cyridd writes the same
+`{0x8e1b0,0xffffffff}` unverified). Word-1 expectation was inherited from
+the OS-side probe spec → **M1 never actually asked** (chain died before any
+testable word). **Pivot (DIAG v4, `0d009b3a`):** `StagePWrite.advisory`
+field — `XP3G_PLM0` becomes advisory (logs `LOCKED-ADVISORY`, chain
+continues), words 2-8 stay strict. Run #6 answers M1 per-word: which of
+the 7 strict pre-OS writes survive GSP boot (in-OS probe + `LnkSta`).
+
+**Runs #9/#10 — M1 verdict (2026-12-06, pivot payloads).** `--gate pivot`
+single-launch bench blob (embedded via build.sh when `STAGE_P_GEN2` +
+`\50hx_stage_p.txt`; attest entry 10; regen §7 of STAGE-P-NOTES):
+
+* Run #9 (v7 `dce3a4fa`): 7/8 words OK pre-GSP (word-8 RMW overlap bug
+  `(rd|set)&~clr` → value lacked bit18; hardware wrote exactly what we
+  asked — probe fidelity 100%). Apparent 7/8 post-boot survival was
+  INFLATED: the OS driver failed probe ("`_kgspBootGspRm: unexpected
+  WPR2 already up`" — pivot terminal leaves WPR2 latched; recovery proven
+  in-OS: sysfs FLR + rebind, card healthy, words back to factory —
+  replay doctrine re-confirmed).
+* Run #10 (v8 `b1e2e2a2`, word8=`0x00140036`, WPR2-kill tail
+  `0x1fa828=0,0x1fa824=0x1ffffe00`): `PIVOT VERIFY OK` 8/8 in UEFI,
+  driver bound clean (0 Xid, no WPR2 complaint), chainload +11 s.
+
+**M1 FORMAL ANSWER (valid full-GSP-boot measurement, run #10): 5/8
+survive, 3 are reprogrammed by GSP-RM.** Survivors: `XP3G_PLM0` gate
+`0xffffffff`, `XP3G_VAL0`, `XP3G_OVR0`, `VSEC_HIERARCHY`, `CYA_0`.
+Rewritten by GSP-RM during its own init: `PRIV_MISC_1` (lost bit13),
+`LINK_CONFIG_0` (MAX_RATE back to 3), `PL_LINK_RATE` (Gen1) — exactly
+Zagitta PR#378 doctrine, now quantified word-by-word on our silicon.
+Consequence: architecture stands as designed — Stage-P (UEFI) is real
+and worth shipping for gate+XP3G+CYA state; the link-speed trio REQUIRES
+Stage-K post-bind re-apply (gen2-service v2 repair mode does precisely
+that). Next bench step: full `gen2-kick` (Stage-K) on a live run-#10-era
+boot → TLS/RL + LTSSM kick → `LnkSta 8GT/s` expected = end-to-end Gen2
+on this board.
+
+**Stage-K landed same session (run #10 live, `gen2-kick` full mode).**
+First repair attempt exposed the SAME RMW overlap bug in the in-OS tool
+(`(rd|set)&~clr` dropped `LINK_CONFIG_0`/`PL_LINK_RATE` set bits;
+`PRIV_MISC_1` repaired as its masks are disjoint) → fixed to
+`(rd&~clr)|set` in `gen2-kick.c` (+ EFI executor), mock suite 20/20,
+deployed. Re-run: `repair_summary mismatched=2 repaired=2 still_bad=0` →
+`kick 0x8872c<-6` → TLS both ends (GPU `sls=1` fuse-shadow handled by
+adopt+step-down) → bridge RL retrain → **`result=pass_retrain attempts=1
+verdict=gen2`; LNKSTA cls=2 (5GT/s) x16 BOTH sides; nvidia-smi
+`pcie.link.gen.current=2`; `--probe-only → pass_stagep gate=open`** —
+first full-chain green (UEFI Stage-P + GSP boot + Stage-K) on the new
+board, zero Xid, workloads undisturbed.
+
+Follow-ups banked: mock regression case for overlapping set/clr words;
+deb rev with the RMW fix; Stage-P productization decision (pivot blob
++ bridge-BME fix are real product changes, not just bench); llm2 NVRAM
+cleanup (`Boot0000 50HXDIAG`) and marker removal when bench closes.
 
 ## Standing constraints (do not re-litigate on the bench)
 
@@ -110,6 +239,24 @@ Three-stage split mirroring patch 04's own structure:
 - Driver-pin guard: any driver bump still runs the six-step re-derivation
   checklist (`docs/CMP50HX-615-UNLOCK-INVESTIGATION.md`) — the 615-class
   breakage is inside signed firmware, invisible to normal porting.
+
+## Open decisions (owner)
+
+- **D1 — Stage-P pivot payload in production:** today's deb EFI
+  (`131b6d3c`) ships the stock 3-frame chain (fleet-proven); the pivot
+  single-launch blob is FIELD-PROVEN upstream + 2× green on llm2, but
+  physicsdolphin doctrine says payload changes are "a separately gated
+  decision" (manifest re-pin + boot-proof campaign). Suggested: keep
+  Stage-P marker-gated through the M2-era validation, productize after
+  N-hosts × M-reboots evidence.
+- **D2 — unconditional product fixes (already in `20261206.efifixes`):**
+  bridge-BME walk, loader-ladder \EFI\50HX\ skip + chainload guard,
+  xp3g slot offsets, WPR2/attest plumbing — pure bugfixes, run in both
+  arms, no decision needed, listed for visibility.
+- **D3 — gen2-kick into the deb:** not yet packaged (bench tool today).
+  It is the Stage-K delivery vehicle; packaging means a systemd unit
+  (ordering vs nvidia bind, `--wait-driver` built in) + postinst enable.
+  Needs owner go-ahead + rev.
 
 ## Sequencing
 
