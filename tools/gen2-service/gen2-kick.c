@@ -27,9 +27,9 @@
  * to Gen1 during its own init, so pre-OS Stage-P writes need a post-bind
  * re-apply pass): after driver bind we no longer fail-closed on a policy
  * mismatch — we RE-WRITE the mismatched words via BAR0 using the exact
- * set/clr/mask/expect of the authoritative Stage-P table
- * u40x_stage_p_writes[] in efi-unlock/unlock50x_v1.c (itself a 1:1
- * encoding of patch 04's re-apply expressions and policy_ok checks),
+ * set/clr/mask/expect of the canonical Stage-P table in
+ * common/gen2_policy.h (shared with EFI Stage-P and native; tied to
+ * patch 04's re-apply expressions by tools/gen2-policy/stagep check-patch),
  * read back each word, and only fail-closed if a word stays wrong
  * (fused/rejected). The gate word is handled first: if closed, one
  * re-open attempt (write 0x8e1b0 = 0xffffffff, settle, read back); if
@@ -89,6 +89,10 @@
  *      past GEN2_APPLY_TIMEOUT_MS
  *   2  usage / environment error (sysfs root unreadable, bad arguments)
  *
+ * The canonical state set, its result= tokens, exit codes and service-
+ * retryability are DATA: ks_rows[] below; `gen2-kick --dump-states`
+ * renders it (runbook + harness golden). The prose above must agree.
+ *
  * Test hook: GEN2_SYSFS_ROOT overrides /sys/bus/pci/devices so the mock
  * harness (tests/) runs the real code paths against a fake tree — sysfs
  * is plain files and mmap of a regular file behaves identically, so no
@@ -107,6 +111,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../../common/gen2_policy.h"
 #include <string.h>
 #include <strings.h>
 #include <sys/mman.h>
@@ -130,9 +135,9 @@
  * we touch: the highest is 0x8e1b0). */
 #define BAR0_MAP_SIZE 0x90000
 
-/* BAR0 offsets (TU102 XVE/XP3G block, from patch 04) */
-#define REG_XP3G_GATE 0x8e1b0
-#define REG_LTSSM_KICK 0x8872c
+/* BAR0 offsets (canonical: common/gen2_policy.h) */
+#define REG_XP3G_GATE    GEN2_GATE_ADDR
+#define REG_LTSSM_KICK   GEN2_KICK_ADDR
 
 #define POLL_STEP_MS 100
 #define GATE_TIMEOUT_MS 2000 /* payload/exploit opens the gate late in boot */
@@ -146,57 +151,113 @@
 #define APPLY_RETRY_MS 5000
 #define APPLY_TIMEOUT_MS 60000
 
-enum stagep_mode {
-	STAGEP_ABS = 0, /* value = set;                  rb == set         */
-	STAGEP_RMW = 1, /* value = (rd & ~clr) | set; (rb&mask)==(expect&mask)
-	                 * (clear-then-set: set/clr masks DO overlap on the
-	                 *  MAX_RATE fields — (rd|set)&~clr lost bit18 live,
-	                 *  llm2 2026-12-06, same bug fixed in EFI executor) */
-};
-
-struct stagep_word {
-	uint32_t off;
-	uint32_t set;
-	uint32_t clr;
-	uint32_t mask;
-	uint32_t expect;
-	uint32_t mode;
-	const char *name;
-};
+/*
+ * The 8 Stage-P words live in ONE home: common/gen2_policy.h (values,
+ * order, applicability, and the resolve/verify algebra — single source
+ * for EFI/kick/native/tools; the 2026-12-06 overlap bug existed in three
+ * parallel spellings of what is now one GEN2_VALUE macro). The
+ * hand-mirror comment ("u40x_stage_p_writes[] is authoritative") died
+ * with this include; tools/gen2-policy/stagep check-patch keeps the
+ * lineage tie to patch 04 machine-checked instead.
+ * Dialect aliases keep this file's vocabulary below.
+ */
+#define stagep_words   gen2_policy_words
+#define STAGEP_COUNT   GEN2_POLICY_COUNT
 
 /*
- * The 8 Stage-P words; mirrors u40x_stage_p_writes[] in
- * efi-unlock/unlock50x_v1.c (the authoritative set — itself patch 04's
- * re-apply expressions + policy_ok checks encoded 1:1). masks/expect
- * double as the verify-pass checks; set/clr/mode drive the repair-mode
- * re-write.
+ * Explicit Stage-K state machine (T1). Every terminal outcome this binary
+ * can reach has exactly ONE row here; the result= tokens the RUNBOOK
+ * greps and the mock harness pins are generated from this table instead
+ * of being spelled at fifteen call sites. The columns are the three
+ * questions every outcome must answer: what does the process return
+ * (exit), does the service-mode apply cycle re-run the ladder after this
+ * (retryable — the systemd Restart= policy in D3 maps directly onto this
+ * column), and what does the state mean (renders via --dump-states into
+ * the runbook, so the ladder in the header comment can never rot away
+ * from the code). Non-terminal progress stays event= lines; every path
+ * ends in exactly one result= from this table.
  */
-static const struct stagep_word stagep_words[] = {
-	/* 1. XP3G PLM gate open — repair re-open is gate_open_check's job */
-	{ 0x8e1b0, 0xffffffffU, 0U, 0xffffffffU, 0xffffffffU, STAGEP_ABS,
-	  "XP3G_PLM0" },
-	/* 2. PRIV_MISC_1: set 11|13, clear 12|14 */
-	{ 0x8841c, (1U << 11) | (1U << 13), (1U << 12) | (1U << 14),
-	  (1U << 11) | (1U << 12) | (1U << 13) | (1U << 14),
-	  (1U << 11) | (1U << 13), STAGEP_RMW, "PRIV_MISC_1" },
-	/* 3. XP3G_VAL0 <- 0 */
-	{ 0x8e120, 0U, 0U, 0xffffffffU, 0U, STAGEP_ABS, "XP3G_VAL0" },
-	/* 4. XP3G_OVR0 <- 1 */
-	{ 0x8e110, 1U, 0U, 0xffffffffU, 1U, STAGEP_ABS, "XP3G_OVR0" },
-	/* 5. VSEC_HIERARCHY: clear 12, set 0 */
-	{ 0x88610, 1U, 1U << 12, (1U << 12) | 1U, 1U, STAGEP_RMW,
-	  "VSEC_HIERARCHY" },
-	/* 6. CYA_0: clear 2 (DIS_G2 chicken) */
-	{ 0x8c2c0, 0U, 1U << 2, 1U << 2, 0U, STAGEP_RMW, "CYA_0" },
-	/* 7. LINK_CONFIG_0 MAX_RATE[19:18] <- 2 */
-	{ 0x8c040, 2U << 18, 3U << 18, 3U << 18, 2U << 18, STAGEP_RMW,
-	  "LINK_CONFIG_0" },
-	/* 8. PL_LINK_RATE bits[19:18]: set 0x00040000 — Turing encoding,
-	 * NOT the GA100 whole-word 0x00240036. */
-	{ 0x8c1c0, 0x00040000U, 0x00060000U, 0x00060000U, 0x00040000U,
-	  STAGEP_RMW, "PL_LINK_RATE" },
+typedef enum {
+	KS_NOOP_ABSENT,          /* no 50HX device under the sysfs root */
+	KS_FAIL_NO_PCIE_CAP,     /* GPU function present, PCIe cap missing */
+	KS_FAIL_NO_UPSTREAM,     /* upstream bridge absent — cannot retrain */
+	KS_NOOP_ALREADY,         /* LNKSTA already >= effective target */
+	KS_GATE_CLOSED,          /* --no-repair: fail-closed SKIP, zero writes */
+	KS_GATE_LOCKED,          /* repair-mode reopen attempt rejected */
+	KS_PASS_STAGEP,          /* probe: Stage-P survived (M1 YES) */
+	KS_FAIL_STAGEP,          /* probe: Stage-P lost across GSP boot (M1 NO) */
+	KS_FAIL_POLICY_MISMATCH, /* full: words still wrong after repair write */
+	KS_BAR0_FAIL,            /* resource0 map failed (historically tokenless) */
+	KS_CFG_IO_FAIL,          /* config-space I/O error mid-ladder (tokenless) */
+	KS_PASS_RETRAIN,         /* LNKSTA CLS >= max(Gen2, attempt gen) */
+	KS_FAIL_RETRAIN,         /* stepped down to floor, Gen2 not reached */
+	KS_NO_DRIVER_BIND,       /* service: nvidia never bound in budget */
+	KS_APPLY_TIMEOUT,        /* service: apply-cycle budget exhausted */
+	KS_STATE_COUNT
+} ks_state_t;
+
+static const struct ks_row {
+	const char *name;    /* enum spelling, for --dump-states */
+	const char *token;   /* exact result= string logged (NULL = no result=) */
+	int exit;            /* process exit code for this terminal outcome */
+	int retryable;       /* service apply-cycle re-runs the ladder */
+	const char *meaning;
+} ks_rows[KS_STATE_COUNT] = {
+	[KS_NOOP_ABSENT]   = { "KS_NOOP_ABSENT", "noop_absent", 0, 0,
+		"no 10de:50hx target found; nothing done" },
+	[KS_FAIL_NO_PCIE_CAP] = { "KS_FAIL_NO_PCIE_CAP", "fail_no_pcie_cap", 1, 0,
+		"GPU function lacks the PCIe capability" },
+	[KS_FAIL_NO_UPSTREAM] = { "KS_FAIL_NO_UPSTREAM", "fail_no_upstream", 1, 0,
+		"upstream bridge missing — retrain impossible" },
+	[KS_NOOP_ALREADY] = { "KS_NOOP_ALREADY", "noop_already_gen2", 0, 0,
+		"link already at/above effective target (post-bind check)" },
+	[KS_GATE_CLOSED] = { "KS_GATE_CLOSED", "skip_gate_closed", 0, 0,
+		"gate closed with --no-repair: fail-closed SKIP, nothing written" },
+	[KS_GATE_LOCKED] = { "KS_GATE_LOCKED", "skip_gate_locked", 0, 0,
+		"gate reopen rejected (fused/GSP): SKIP, zero writes beyond gate" },
+	[KS_PASS_STAGEP] = { "KS_PASS_STAGEP", "pass_stagep", 0, 0,
+		"probe verdict: all Stage-P words intact (M1 YES)" },
+	[KS_FAIL_STAGEP] = { "KS_FAIL_STAGEP", "fail_stagep", 1, 0,
+		"probe verdict: Stage-P lost across GSP boot (M1 NO)" },
+	[KS_FAIL_POLICY_MISMATCH] = { "KS_FAIL_POLICY_MISMATCH",
+		"fail_policy_mismatch", 1, 1,
+		"policy words still wrong after repair write; no kick/TLS issued" },
+	[KS_BAR0_FAIL] = { "KS_BAR0_FAIL", NULL, 1, 1,
+		"resource0 could not be mapped (D3/power state?)" },
+	[KS_CFG_IO_FAIL] = { "KS_CFG_IO_FAIL", NULL, 1, 1,
+		"config-space read/write failed mid-ladder" },
+	[KS_PASS_RETRAIN] = { "KS_PASS_RETRAIN", "pass_retrain", 0, 0,
+		"LNKSTA confirms >= Gen2 — verdict is LNKSTA ONLY" },
+	[KS_FAIL_RETRAIN] = { "KS_FAIL_RETRAIN", "fail_retrain", 1, 1,
+		"retrain did not reach Gen2 at the step-down floor" },
+	[KS_NO_DRIVER_BIND] = { "KS_NO_DRIVER_BIND", "fail_no_driver_bind", 1, 0,
+		"nvidia driver never bound (service budget); nothing written" },
+	[KS_APPLY_TIMEOUT] = { "KS_APPLY_TIMEOUT", "fail_apply_timeout", 1, 0,
+		"bounded service apply budget exhausted" },
 };
-#define STAGEP_COUNT (sizeof(stagep_words) / sizeof(stagep_words[0]))
+
+static const char *ks_token(ks_state_t s)
+{
+	return ks_rows[s].token;
+}
+
+static int ks_exit(ks_state_t s)
+{
+	return ks_rows[s].exit;
+}
+
+static int ks_retryable(ks_state_t s)
+{
+	return ks_rows[s].retryable;
+}
+
+/* Run mode: explicit replacement for the probe_only/repair/wait_driver
+ * boolean product. DUMP short-circuits in main before anything else;
+ * PROBE is strictly READ-ONLY and wins over the service flags (documented
+ * precedence — historically encoded in if-order, with a loud note now);
+ * FULL consults repair/wait_driver. --no-repair stays a FULL sub-option
+ * (verify-only ladder that still kicks when the policy reads clean). */
+enum run_mode { RM_FULL, RM_PROBE };
 
 struct opts {
 	int repair;     /* default 1: re-apply mismatched Stage-P words */
@@ -478,7 +539,7 @@ static int stagep_verify(const struct pci_device *pd, const void *bar0,
 	int dead = 1;
 
 	for (i = 0; i < STAGEP_COUNT; i++) {
-		if ((bar0_r32(bar0, stagep_words[i].off) & 0xffff0000U) !=
+		if ((bar0_r32(bar0, stagep_words[i].addr) & 0xffff0000U) !=
 		    0xffff0000U)
 			dead = 0;
 	}
@@ -489,15 +550,15 @@ static int stagep_verify(const struct pci_device *pd, const void *bar0,
 		return (int)STAGEP_COUNT;
 	}
 	for (i = 0; i < STAGEP_COUNT; i++) {
-		const struct stagep_word *w = &stagep_words[i];
-		uint32_t val = bar0_r32(bar0, w->off);
-		int ok = (val & w->mask) == (w->expect & w->mask);
+		const struct gen2_word *w = &stagep_words[i];
+		uint32_t val = bar0_r32(bar0, w->addr);
+		int ok = GEN2_OK(w, val);
 
 		if (!ok)
 			bad++;
 		log_line("tool=%s event=stagep bdf=%s action=%s name=%s "
 		     "addr=0x%08x val=0x%08x mask=0x%08x expect=0x%08x ok=%d",
-		     TOOL_NAME, pd->bdf, action, w->name, w->off, val, w->mask,
+		     TOOL_NAME, pd->bdf, action, w->name, w->addr, val, w->mask,
 		     w->expect, ok);
 	}
 	return bad;
@@ -507,14 +568,13 @@ static int stagep_verify(const struct pci_device *pd, const void *bar0,
  * Repair pass (Zagitta #378: GSP-RM reverts the link programming during
  * its own init, so the in-OS finisher re-applies instead of only
  * verifying). For every Stage-P word that mismatched (gate excluded —
- * gate_open_check owns that one) write it back through BAR0 exactly as
- * the EFI Stage-P chain does: ABS words get `set`, RMW words get
- * `(rd & ~clr) | set` (clear BEFORE set — the MAX_RATE words' set/clr
- * masks overlap; (rd|set)&~clr drops the set bits — run #10 datum),
- * using the per-word masks/set/clr/expect mirrored
- * from u40x_stage_p_writes[]. Per-word write -> readback -> log
- * word=... repaired=1/0. Returns the number of words still wrong (only
- * then do we fail-closed; a fused-off chicken bit cannot be forced).
+ * gate_open_check owns that one) write it back through BAR0 with the
+ * canonical derivation GEN2_VALUE (common/gen2_policy.h: ABS `set`,
+ * RMW clear-then-set — the overlap rule that ran #9/#10 as live bugs
+ * when each consumer spelled it by hand). Per-word write -> readback ->
+ * log word=... repaired=1/0. Returns the number of words still wrong
+ * (only then do we fail-closed; a fused-off chicken bit cannot be
+ * forced).
  */
 static int stagep_repair(const struct pci_device *pd, void *bar0)
 {
@@ -522,21 +582,20 @@ static int stagep_repair(const struct pci_device *pd, void *bar0)
 	int mismatched = 0, repaired = 0, still_bad = 0;
 
 	for (i = 0; i < STAGEP_COUNT; i++) {
-		const struct stagep_word *w = &stagep_words[i];
+		const struct gen2_word *w = &stagep_words[i];
 		uint32_t val, wrote, rb;
 		int ok;
 
-		if (w->off == REG_XP3G_GATE)
+		if (w->addr == REG_XP3G_GATE)
 			continue;
-		val = bar0_r32(bar0, w->off);
-		if ((val & w->mask) == (w->expect & w->mask))
+		val = bar0_r32(bar0, w->addr);
+		if (GEN2_OK(w, val))
 			continue;
 		mismatched++;
-		wrote = (w->mode == STAGEP_ABS) ? w->set
-						: ((val & ~w->clr) | w->set);
-		bar0_w32(bar0, w->off, wrote);
-		rb = bar0_r32(bar0, w->off);
-		ok = (rb & w->mask) == (w->expect & w->mask);
+		wrote = GEN2_VALUE(w, val);
+		bar0_w32(bar0, w->addr, wrote);
+		rb = bar0_r32(bar0, w->addr);
+		ok = GEN2_OK(w, rb);
 		if (ok)
 			repaired++;
 		else
@@ -544,7 +603,7 @@ static int stagep_repair(const struct pci_device *pd, void *bar0)
 		log_line("tool=%s event=repair bdf=%s word=%s addr=0x%08x "
 		     "val=0x%08x set=0x%08x clr=0x%08x mask=0x%08x "
 		     "expect=0x%08x wrote=0x%08x readback=0x%08x repaired=%d",
-		     TOOL_NAME, pd->bdf, w->name, w->off, val, w->set, w->clr,
+		     TOOL_NAME, pd->bdf, w->name, w->addr, val, w->set, w->clr,
 		     w->mask, w->expect, wrote, rb, ok);
 	}
 	log_line("tool=%s event=repair_summary bdf=%s mismatched=%d "
@@ -583,10 +642,10 @@ static int gate_open_check(const struct pci_device *gpu, void *bar0,
 
 	if (!o->repair) {
 		log_line("tool=%s event=result bdf=%s mode=full "
-		     "result=skip_gate_closed gate=0x%08x "
+		     "result=%s gate=0x%08x "
 		     "note=fail-closed SKIP; host write to 0x8e110 "
 		     "would be rejected, payload owns it; nothing "
-		     "written", TOOL_NAME, gpu->bdf,
+		     "written", TOOL_NAME, gpu->bdf, ks_token(KS_GATE_CLOSED),
 		     bar0_r32(bar0, REG_XP3G_GATE));
 		return 0;
 	}
@@ -615,9 +674,10 @@ static int gate_open_check(const struct pci_device *gpu, void *bar0,
 			return 1;
 		}
 		log_line("tool=%s event=result bdf=%s mode=full "
-		     "result=skip_gate_locked gate=0x%08x note=reopen "
+		     "result=%s gate=0x%08x note=reopen "
 		     "attempt rejected; fail-closed SKIP, zero writes to "
 		     "policy words/kick/config", TOOL_NAME, gpu->bdf,
+		     ks_token(KS_GATE_LOCKED),
 		     bar0_r32(bar0, REG_XP3G_GATE));
 		return -1;
 	}
@@ -653,14 +713,15 @@ static int probe_mode(const struct pci_device *devs, size_t n)
 		munmap(bar0, BAR0_MAP_SIZE);
 		if (bad) {
 			log_line("tool=%s event=result bdf=%s mode=probe "
-			     "result=fail_stagep bad_words=%d "
+			     "result=%s bad_words=%d "
 			     "note=Stage-P lost across GSP boot (M1 NO)",
-			     TOOL_NAME, devs[i].bdf, bad);
+			     TOOL_NAME, devs[i].bdf, ks_token(KS_FAIL_STAGEP),
+			     bad);
 			fail = 1;
 		} else {
 			log_line("tool=%s event=result bdf=%s mode=probe "
-			     "result=pass_stagep gate=open",
-			     TOOL_NAME, devs[i].bdf);
+			     "result=%s gate=open",
+			     TOOL_NAME, devs[i].bdf, ks_token(KS_PASS_STAGEP));
 		}
 	}
 	return fail;
@@ -695,8 +756,8 @@ static int set_tls(struct pci_device *pd, const char *side, int gen)
  * 0x8872c (conditional kick). Config writes: LNKCTL2 (GPU+bridge) and
  * LNKCTL.RL (bridge) per attempt.
  */
-static int full_mode(struct pci_device *gpu, struct pci_device *up,
-		     const struct opts *o, int target)
+static ks_state_t full_mode(struct pci_device *gpu, struct pci_device *up,
+			    const struct opts *o, int target)
 {
 	void *bar0;
 	uint32_t lnkcap = 0;
@@ -707,13 +768,13 @@ static int full_mode(struct pci_device *gpu, struct pci_device *up,
 
 	bar0 = bar0_map(gpu, 1);
 	if (!bar0)
-		return 1;
+		return KS_BAR0_FAIL;
 
 	/* Precondition 1: XP3G gate. */
 	gate = gate_open_check(gpu, bar0, o);
 	if (gate <= 0) { /* fail-closed SKIP (both flavours): exit 0 */
 		munmap(bar0, BAR0_MAP_SIZE);
-		return 0;
+		return gate == 0 ? KS_GATE_CLOSED : KS_GATE_LOCKED;
 	}
 
 	/* Precondition 2: Stage-P state. Repair mode (default) re-applies
@@ -724,13 +785,14 @@ static int full_mode(struct pci_device *gpu, struct pci_device *up,
 		bad = stagep_repair(gpu, bar0);
 	if (bad) {
 		log_line("tool=%s event=result bdf=%s mode=full "
-		     "result=fail_policy_mismatch bad_words=%d note=%s",
-		     TOOL_NAME, gpu->bdf, bad,
+		     "result=%s bad_words=%d note=%s",
+		     TOOL_NAME, gpu->bdf, ks_token(KS_FAIL_POLICY_MISMATCH),
+		     bad,
 		     o->repair ? "policy words still wrong after repair "
 			       "write; no kick/TLS issued"
 			       : "no writes issued");
 		munmap(bar0, BAR0_MAP_SIZE);
-		return 1;
+		return KS_FAIL_POLICY_MISMATCH;
 	}
 
 	/*
@@ -829,14 +891,16 @@ static int full_mode(struct pci_device *gpu, struct pci_device *up,
 			    (sta & PCI_EXP_LNKSTA_CLS) >=
 				    PCI_EXP_LNKSTA_CLS_5_0GB) {
 				log_line("tool=%s event=result bdf=%s "
-				     "mode=full result=pass_retrain "
+				     "mode=full result=%s "
 				     "attempts=%d kick=%d verdict=gen%u",
-				     TOOL_NAME, gpu->bdf, polls, kick_written,
+				     TOOL_NAME, gpu->bdf,
+				     ks_token(KS_PASS_RETRAIN), polls,
+				     kick_written,
 				     (unsigned)(sta & PCI_EXP_LNKSTA_CLS));
 				log_lnksta(gpu, "gpu");
 				log_lnksta(up, "bridge");
 				munmap(bar0, BAR0_MAP_SIZE);
-				return 0;
+				return KS_PASS_RETRAIN;
 			}
 			log_line("tool=%s event=retrain_timeout bdf=%s "
 			     "target_gen=%d polls=%d cls=%u", TOOL_NAME,
@@ -852,16 +916,19 @@ static int full_mode(struct pci_device *gpu, struct pci_device *up,
 			gen--;
 		}
 		log_line("tool=%s event=result bdf=%s mode=full "
-		     "result=fail_retrain attempts=%d timeout_ms=%d "
+		     "result=%s attempts=%d timeout_ms=%d "
 		     "floor_gen=%d verdict=gen%u note=retrain did not reach "
-		     "Gen2 (floor Gen%d)", TOOL_NAME, gpu->bdf, polls, rtimeout,
+		     "Gen2 (floor Gen%d)", TOOL_NAME, gpu->bdf,
+		     ks_token(KS_FAIL_RETRAIN), polls, rtimeout,
 		     floor, (unsigned)(sta & PCI_EXP_LNKSTA_CLS), floor);
 		log_lnksta(gpu, "gpu");
 		log_lnksta(up, "bridge");
+		munmap(bar0, BAR0_MAP_SIZE);
+		return KS_FAIL_RETRAIN;
 	}
 bar0_out:
 	munmap(bar0, BAR0_MAP_SIZE);
-	return 1;
+	return KS_CFG_IO_FAIL;
 }
 
 /*
@@ -902,9 +969,10 @@ static int wait_for_bind(const struct pci_device *gpu)
 		}
 		if (now_ms() >= deadline) {
 			log_line("tool=%s event=result bdf=%s "
-			     "result=fail_no_driver_bind polls=%d "
+			     "result=%s polls=%d "
 			     "timeout_ms=%d note=nvidia driver did not bind; "
-			     "nothing written", TOOL_NAME, gpu->bdf, polls,
+			     "nothing written", TOOL_NAME, gpu->bdf,
+			     ks_token(KS_NO_DRIVER_BIND), polls,
 			     timeout_ms("GEN2_WAIT_BIND_TIMEOUT_MS",
 					WAIT_BIND_TIMEOUT_MS));
 			return -1;
@@ -921,6 +989,11 @@ static void usage(const char *argv0)
 		"  --probe-only    M1 bench probe: read the 8 Stage-P words +\n"
 		"                  gate via BAR0, diff, exit nonzero if Stage-P\n"
 		"                  was lost. READS ONLY.\n"
+		"  --dump-words    print the compiled policy table (TSV) and\n"
+		"                  exit — lets drift checks verify the SHIPPED\n"
+		"                  binary, not just the source.\n"
+		"  --dump-states   print the terminal-state table (token,\n"
+		"                  exit code, service-retryability) and exit.\n"
 		"  default         Stage K finish: gate (+repair re-open),\n"
 		"                  policy verify + repair re-apply (default),\n"
 		"                  optional 0x8872c<-6 kick, TLS per target\n"
@@ -948,7 +1021,9 @@ static void usage(const char *argv0)
 int main(int argc, char **argv)
 {
 	char root[1024]; /* env-bounded; keeps %s/%s joins warning-free */
-	int probe_only = 0;
+	enum run_mode mode = RM_FULL;
+	int dump_words = 0;
+	int dump_states = 0;
 	const char *want_bdf = NULL;
 	struct opts o = { .repair = 1, .target = 2, .allow_gen1 = 0 };
 	int wait_driver_set = 0;
@@ -967,7 +1042,11 @@ int main(int argc, char **argv)
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--probe-only"))
-			probe_only = 1;
+			mode = RM_PROBE;
+		else if (!strcmp(argv[i], "--dump-words"))
+			dump_words = 1;
+		else if (!strcmp(argv[i], "--dump-states"))
+			dump_states = 1;
 		else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--verbose"))
 			verbose = 1;
 		else if (!strcmp(argv[i], "--bdf") && i + 1 < argc)
@@ -987,6 +1066,28 @@ int main(int argc, char **argv)
 			usage(argv[0]);
 			return 2;
 		}
+	}
+	if (dump_words) {
+		size_t k;
+		for (k = 0; k < GEN2_POLICY_COUNT; k++) {
+			const struct gen2_word *w = &gen2_policy_words[k];
+			printf("%zu\t%s\t0x%05x\t%s\t0x%08x\t0x%08x\t0x%08x\t0x%08x\t%u\t0x%02x\n",
+			       k, w->name, w->addr,
+			       w->mode == GEN2_ABS ? "abs" : "rmw",
+			       w->set, w->clr, w->mask, w->expect,
+			       w->advisory, w->contexts);
+		}
+		return 0;
+	}
+	if (dump_states) {
+		int s;
+		printf("state\tresult_token\texit\tretryable\tmeaning\n");
+		for (s = 0; s < KS_STATE_COUNT; s++)
+			printf("%s\t%s\t%d\t%d\t%s\n", ks_rows[s].name,
+			       ks_rows[s].token ? ks_rows[s].token : "-",
+			       ks_rows[s].exit, ks_rows[s].retryable,
+			       ks_rows[s].meaning);
+		return 0;
 	}
 	if (o.target < 1 || o.target > 3) {
 		fprintf(stderr, "%s: --target-gen must be 1..3\n", TOOL_NAME);
@@ -1010,9 +1111,17 @@ int main(int argc, char **argv)
 	else
 		wait_driver = wait_driver_set;
 
+	/* Run-mode precedence made explicit (historically it lived only in
+	 * if-order): PROBE is strictly read-only and wins over the service
+	 * flags; the ignored flags get a loud note instead of silence. */
+	if (mode == RM_PROBE && (wait_driver || !o.repair))
+		fprintf(stderr,
+			"%s: note: --probe-only wins over --wait-driver/--no-repair (reads only)\n",
+			TOOL_NAME);
+
 	log_line("tool=%s version=%s action=%s root=%s repair=%d target=%d "
 	     "allow_gen1=%d wait_driver=%d", TOOL_NAME, TOOL_VERSION,
-	     probe_only ? "probe" : "kick", root, o.repair, o.target,
+	     mode == RM_PROBE ? "probe" : "kick", root, o.repair, o.target,
 	     o.allow_gen1, wait_driver);
 
 	d = opendir(root);
@@ -1049,13 +1158,14 @@ int main(int argc, char **argv)
 	closedir(d);
 
 	if (n == 0) {
-		log_line("tool=%s event=result result=noop_absent note=no "
-		     "10de:%04x found under %s", TOOL_NAME, DEVICE_CMP50HX,
+		log_line("tool=%s event=result result=%s note=no "
+		     "10de:%04x found under %s", TOOL_NAME,
+		     ks_token(KS_NOOP_ABSENT), DEVICE_CMP50HX,
 		     root);
 		return 0;
 	}
 
-	if (probe_only) {
+	if (mode == RM_PROBE) {
 		exit_code = probe_mode(devs, n);
 		goto out;
 	}
@@ -1065,21 +1175,23 @@ int main(int argc, char **argv)
 		struct pci_device up;
 		uint16_t sta = 0xffff;
 		uint32_t gcap = 0, bcap = 0;
-		int floor, cap, target_eff, rc, cycles = 0;
+		int floor, cap, target_eff, cycles = 0;
+		ks_state_t st;
 		int64_t deadline;
 
 		if (dev_open_cfg(&gpu) || find_exp_cap(&gpu)) {
 			log_line("tool=%s event=result bdf=%s "
-			     "result=fail_no_pcie_cap", TOOL_NAME, gpu.bdf);
+			     "result=%s", TOOL_NAME, gpu.bdf,
+			     ks_token(KS_FAIL_NO_PCIE_CAP));
 			exit_code = 1;
 			continue;
 		}
 		if (find_upstream(&gpu, &up) || dev_open_cfg(&up) ||
 		    find_exp_cap(&up)) {
 			log_line("tool=%s event=result bdf=%s "
-			     "result=fail_no_upstream note=bridge missing or "
+			     "result=%s note=bridge missing or "
 			     "has no PCIe capability; nothing written",
-			     TOOL_NAME, gpu.bdf);
+			     TOOL_NAME, gpu.bdf, ks_token(KS_FAIL_NO_UPSTREAM));
 			exit_code = 1;
 			continue;
 		}
@@ -1140,8 +1252,8 @@ int main(int argc, char **argv)
 		}
 		if ((sta & PCI_EXP_LNKSTA_CLS) >= target_eff) {
 			log_line("tool=%s event=result bdf=%s "
-			     "result=noop_already_gen2 target=%d", TOOL_NAME,
-			     gpu.bdf, target_eff);
+			     "result=%s target=%d", TOOL_NAME,
+			     gpu.bdf, ks_token(KS_NOOP_ALREADY), target_eff);
 			log_lnksta(&gpu, "gpu");
 			continue;
 		}
@@ -1161,20 +1273,21 @@ int main(int argc, char **argv)
 			int retry_ms;
 
 			cycles++;
-			rc = full_mode(&gpu, &up, &o, target_eff);
-			if (rc == 0)
+			st = full_mode(&gpu, &up, &o, target_eff);
+			if (ks_exit(st) == 0) /* pass or benign skip */
 				break;
-			if (!wait_driver) {
-				exit_code = 1;
+			if (!wait_driver || !ks_retryable(st)) {
+				exit_code = ks_exit(st);
 				break;
 			}
 			retry_ms = timeout_ms("GEN2_APPLY_RETRY_MS",
 					      APPLY_RETRY_MS);
 			if (now_ms() + retry_ms >= deadline) {
 				log_line("tool=%s event=result bdf=%s "
-				     "result=fail_apply_timeout cycles=%d "
+				     "result=%s cycles=%d "
 				     "timeout_ms=%d note=bounded service "
 				     "budget exhausted", TOOL_NAME, gpu.bdf,
+				     ks_token(KS_APPLY_TIMEOUT),
 				     cycles,
 				     timeout_ms("GEN2_APPLY_TIMEOUT_MS",
 						APPLY_TIMEOUT_MS));

@@ -136,13 +136,16 @@ parameterized slot. The payload is not regenerated.
 
 **§7 Bench pivot payload regeneration (supply chain).** `efi-unlock/blobs/
 v67_payload_stagep.bin` is a GENERATED artifact — gitignored, never
-committed (physicsdolphin policy). Reproduce exactly:
+committed (physicsdolphin policy). The `--writes` literals are machine-
+resolved by `tools/gen2-policy/stagep writes` from the ONE policy home
+(`common/gen2_policy.h`: rows, payload prefix/suffix, and the named cold-
+readback seed vector — RMW resolved offline because the payload has no
+RMW). Hand arithmetic is retired; run #9's stale-word8 class cannot
+recur. Reproduce:
 ```
 cargo build --release   # in work/upstream/physicsdolphin-nv-uefi-unlocker/tools/falcgen (pinned clone)
 falcgen synth --family tu102 --gate pivot \
-  --writes 0x40966c=0x8,0x8e1b0=0xffffffff,0x8841c=0x20342d00,0x8e120=0x0,\
-0x8e110=0x1,0x88610=0x1,0x8c2c0=0x068731b1,0x8c040=0x80085800,\
-0x8c1c0=0x00140036,0x1fa828=0x0,0x1fa824=0x1ffffe00 \
+  --writes "$(tools/gen2-policy/stagep writes)" \
   --out efi-unlock/blobs/v67_payload_stagep.bin
 # v7 sha dce3a4fa894d8105e614d4ef8f8c2b2e2ab4038d3ca62ef7178f6627cc84ce1b
 #   (run #9: 8 writes landed 7/8-correct; WPR2 left UP broke the OS driver
@@ -152,10 +155,15 @@ falcgen synth --family tu102 --gate pivot \
 #   (word8 -> 0x00140036; WPR2 kill tail 0x1fa828=0,0x1fa824=0x1ffffe00
 #    mirroring physicsdolphin ss-chain terminal)
 ```
-Write list = SS1 (pivot prefix carries FEAT PLM + SS0) + the 8 Stage-P
-words with values frozen from the 2026-12-05 UEFI cold-readback seeds
-(RMW resolved offline — the payload has no RMW). build.sh attests it only
-in STAGE_P_GEN2 builds; the marker `\50hx_stage_p.txt` selects it at boot.
+NB the proven v8 blob was hand-resolved: its CYA word `0x8c2c0=0x068731b1`
+cleared bit1 in addition to policy bit2 (DIS_G2), while every recorded
+cold readback (`stagep golden`, llm2 probe 2026-12-06 x2, community GRID
+reports) is `0x068731b3` with bit2 ALREADY clear — the machine resolve is
+`0x068731b3`. bit1 is volatile status and harmless either way (v8
+delivered Gen2), so v8's sha stands as history; any regenerated payload
+(v9+) is canonical from the module and will hash differently. build.sh
+attests it only in STAGE_P_GEN2 builds; the marker `\50hx_stage_p.txt`
+selects it at boot.
 
   from the loader body: 3 s post-start hold + ~1.1 s sparse polls
   (attempt A), attempt B adds engine-reset + reload — worst case

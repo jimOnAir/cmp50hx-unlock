@@ -55,6 +55,11 @@ test:host-harness:
   script:
     - bash claim-90hx/tests/run-host-harness.sh
     - bash efi-unlock/tools/asan-gate-selftest.sh
+    # Gen2 policy module (common/gen2_policy.h): golden vectors + header-vs-
+    # shipped-kick-binary projection drift + patch-04 lineage tie. Deterministic,
+    # hardware-free; this is the gate that keeps the 5 consumer homes honest.
+    - make -C tools/gen2-service
+    - make -C tools/gen2-policy test
 
 # -------------------------------------------------------------------
 # package: assemble the self-contained .deb (with smoke test)

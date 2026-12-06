@@ -223,9 +223,22 @@ Flags: `--target-gen 3` (attempt Gen3 first, step down to Gen2 on
 no-training), `--allow-gen1` (let the floor reach Gen1), `--no-repair`
 (v1 verify-only fail-closed).
 
+## Explicit terminal states (T1)
+Every outcome the tool can end in is one row of `ks_rows[]` in
+`gen2-kick.c` — token, exit code, service-retryability, meaning. Render
+it with `gen2-kick --dump-states`; the mock harness test 22 pins the
+table against the tokens this runbook greps, and there are no bare
+`result=` literals left in the source. The `retryable` column is the
+pre-decided answer for the D3 systemd unit: retryable failures
+(`fail_policy_mismatch`, `fail_retrain`, `bar0/cfg` I/O) are exactly the
+in-ladder ones the apply-cycle already re-runs inside its 60 s budget;
+everything else is terminal — map `Restart=` accordingly and the service
+can never loop on a spent adoption budget.
+
 ## Offline proof
 All branches above are exercised with no hardware by
-`make test` (20 scenarios; fake sysfs tree, LNKSTA flipped by a watcher
+`make test` (22 scenarios, incl. the state-table golden; fake sysfs
+tree, LNKSTA flipped by a watcher
 only after the bridge RL bit appears, gate re-open rejection by a
 second watcher restoring 0 at `0x8e1b0` — see `tests/run-tests.sh`
 header).

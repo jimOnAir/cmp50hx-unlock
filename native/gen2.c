@@ -31,6 +31,7 @@
 #include <sys/mman.h>
 
 #include "../common/cmp50hx_regs.h"
+#include "../common/gen2_policy.h"
 
 #define TIMEOUT_MIN 20      /* give up after this many minutes */
 #define POLL_SEC 15         /* how often to retry (gate opens ~5 s after boot) */
@@ -177,7 +178,6 @@ static policy_result_t apply_policy(const char *bdf) {
     int fd;
     void *map;
     volatile uint32_t *bar;
-    uint32_t misc1, cya0, cfg0, pl_rate;
 
     snprintf(path, sizeof path, "/sys/bus/pci/devices/%s/resource0", bdf);
     fd = open(path, O_RDWR | O_SYNC);
@@ -199,18 +199,21 @@ static policy_result_t apply_policy(const char *bdf) {
         result = POLICY_ALREADY;
         goto out;
     }
-    misc1 = bar[CMP50_REG_PCIE_MISC1 / 4];
-    bar[CMP50_REG_PCIE_MISC1 / 4] =
-        (misc1 | ((1u << 11) | (1u << 13))) & ~((1u << 12) | (1u << 14));
-    bar[CMP50_REG_PCIE_XP3G_VAL0 / 4] = 0;
-    bar[CMP50_REG_PCIE_XP3G_OVR0 / 4] = 1;
-    cya0 = bar[CMP50_REG_PCIE_CYA0 / 4];
-    bar[CMP50_REG_PCIE_CYA0 / 4] = cya0 & ~(1u << 2);
-    cfg0 = bar[CMP50_REG_PCIE_CFG0 / 4];
-    bar[CMP50_REG_PCIE_CFG0 / 4] = (cfg0 & ~0x000C0000u) | (2u << 18);
-    pl_rate = bar[CMP50_REG_PCIE_PL_RATE / 4];
-    bar[CMP50_REG_PCIE_PL_RATE / 4] = (pl_rate & ~0x00060000u) | 0x00040000u;
-    bar[CMP50_REG_PCIE_LTSSM / 4] = 6;   /* kick: one-shot adoption */
+    /* The write set is the canonical policy table (common/gen2_policy.h)
+     * filtered by GEN2_CTX_NATIVE — that mask is the machine-readable
+     * lineage record: gate + VSEC_HIERARCHY are NOT written by this
+     * boot-window pass (git log -S 88610: never was; patch 04 covers
+     * VSEC at driver init right after). Table order == the historical
+     * hand order here, so on-wire behavior is unchanged except that
+     * PRIV_MISC_1 now spells RMW clear-then-set like every other
+     * consumer (same result for its disjoint masks). */
+    for (size_t i = 0; i < GEN2_POLICY_COUNT; i++) {
+        const struct gen2_word *w = &gen2_policy_words[i];
+        if (!(w->contexts & GEN2_CTX_NATIVE))
+            continue;
+        bar[w->addr / 4] = GEN2_VALUE(w, bar[w->addr / 4]);
+    }
+    bar[GEN2_KICK_ADDR / 4] = GEN2_KICK_VALUE;   /* one-shot adoption */
     result = POLICY_ADOPTED;
 out:
     munmap(map, 0x90000);

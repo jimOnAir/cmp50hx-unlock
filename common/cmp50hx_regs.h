@@ -35,6 +35,7 @@
 #define CMP50_REG_PCIE_XP3G_OVR0    0x0008E110UL
 #define CMP50_REG_PCIE_XP3G_VAL0    0x0008E120UL
 #define CMP50_REG_PCIE_XP3G_PLM0    0x0008E1B0UL  /* gate: 0xffffffff = open */
+#define CMP50_REG_PCIE_VSEC_HIER    0x00088610UL  /* VSEC_HIERARCHY: clr 12 set 0 (patch 04:190) */
 
 /* --- WPR2 / GSP bring-up (ticket 10/12; EFI + osunlock) ------------------ */
 #define CMP50_REG_PFB_MMU_WPR2_LO   0x001FA824UL

@@ -368,6 +368,7 @@ u40x_entry(EFI_HANDLE ImageHandle_, EFI_SYSTEM_TABLE *SystemTable_)
  * header, safe for -ffreestanding. Values verified against
  * open-gpu-kernel-modules GA102 regmaps. */
 #include "../common/cmp50hx_regs.h"
+#include "../common/feat_state.h"
 /* Booter mailbox0/EXCI decode dictionary v3 (gtuu-mining ticket 17,
  * row B2-P4): ONE shared header with the claim ko; decoders return the
  * dictionary name or NULL (raw+undecoded) — never a guess. Provenance
@@ -1372,28 +1373,21 @@ dump_regs(const CHAR16 *Tag)
  * previously read as plain stock and fell through to full injection on
  * an unknown premise. PARTIALLY_MODIFIED refuses injection (chainload
  * proceeds untouched; refusing can only cost the uplift, never the card).
- * "Modified" here means reads-equal-unlocked: a stock card is CLEAN,
- * matching the old behavior exactly. */
-#define COLD_CLEAN   0
-#define COLD_ALREADY 1
-#define COLD_PARTIAL 2
-static int
+ * "Modified" here means reads-equal-unlocked: a stock card is STOCK,
+ * matching the old behavior exactly. The state names and the raw
+ * classification live in common/feat_state.h (host-golden-tested against
+ * the historical expressions; see stagep feat). */
+static feat_sel_state_t
 cold_state_verdict(void)
 {
-    BOOLEAN s0 = (mmio_read32(REG_FEAT_OVR_SM_SPD) == VAL_SS0_UNLOCKED);
-    BOOLEAN s1 = (mmio_read32(REG_FEAT_OVR_SM_SPD_1) == VAL_SS1_UNLOCKED);
-
-    if (s0 && s1)
-        return COLD_ALREADY;
-    if (s0 != s1)
-        return COLD_PARTIAL;
-    return COLD_CLEAN;
+    return feat_sel_state(mmio_read32(REG_FEAT_OVR_SM_SPD),
+                          mmio_read32(REG_FEAT_OVR_SM_SPD_1));
 }
 
 static BOOLEAN
 is_unlocked(void)
 {
-    return cold_state_verdict() == COLD_ALREADY;
+    return cold_state_verdict() == FEAT_UNLOCKED;
 }
 
 /* FINAL-GATE-BEGIN */
@@ -1421,22 +1415,26 @@ u40x_final_gate(void)
               plm, ss0, ss1);
         return FALSE;
     }
-    if (ss0 == VAL_SS0_UNLOCKED && ss1 == VAL_SS1_UNLOCKED) {
-        if (plm == VAL_PLM_OPEN) {
-            Print(L"[50HX] FINAL-GATE ok: plm=OPEN ss=0x%08x/0x%08x\n", ss0, ss1);
-            return TRUE;
-        }
+    switch (feat_final_gate(plm, ss0, ss1)) {
+    case FEAT_FG_OK:
+        Print(L"[50HX] FINAL-GATE ok: plm=OPEN ss=0x%08x/0x%08x\n", ss0, ss1);
+        return TRUE;
+    case FEAT_FG_RELOCKED:
         Print(L"[50HX] FINAL-GATE ok RELOCKED-GATE plm=0x%08x SS intact — not a loss (B2-P33)\n", plm);
         return TRUE;
-    }
-    if ((ss0 == VAL_SS0_UNLOCKED) != (ss1 == VAL_SS1_UNLOCKED)) {
+    case FEAT_FG_PARTIAL:
         Print(L"[50HX] FINAL-GATE REFUSED-STATE PARTIAL plm=0x%08x ss=0x%08x/0x%08x at handoff — chainload continues\n",
               plm, ss0, ss1);
         return FALSE;
+    case FEAT_FG_LOST:
+        Print(L"[50HX] FINAL-GATE REFUSED-STATE LOST plm=0x%08x ss=0x%08x/0x%08x at handoff — chainload continues\n",
+              plm, ss0, ss1);
+        return FALSE;
+    case FEAT_FG_UNTRUSTED: /* unreachable — BADF family handled above;
+                             * keeps the switch total (Wswitch) */
+    default:
+        return FALSE;
     }
-    Print(L"[50HX] FINAL-GATE REFUSED-STATE LOST plm=0x%08x ss=0x%08x/0x%08x at handoff — chainload continues\n",
-          plm, ss0, ss1);
-    return FALSE;
 }
 /* FINAL-GATE-END */
 
@@ -4337,13 +4335,14 @@ xp3g_gen2_booter_phase(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys)
  * launch >=2 writes unlanded / aperture poisoned). */
 static BOOLEAN g_stagep_bench = FALSE;
 
-#define STAGE_P_ABS 0u   /* value = set;              rb == set          */
-#define STAGE_P_RMW 1u   /* value = (rd|set) & ~clr;  (rb&mask)==expect  */
+/* Policy words: the ONE home is common/gen2_policy.h (values, order,
+ * consumer applicability, the clear-then-set algebra and verify
+ * predicate, seed physics, and the per-row doctrine comments all moved
+ * there with the module). This file keeps only the wide-name dialect:
+ * the X-macro below renders the canonical rows into the CHAR16 struct
+ * the log lines print, so no value or name is spelled twice. */
+#include "../common/gen2_policy.h"
 
-/* The 8 Stage-P writes, in patch-04 order; set/clr/mask/expect encode
- * patch 04's re-apply expressions and its policy_ok checks 1:1.
- * 0x88610 VSEC_HIERARCHY has no common/cmp50hx_regs.h macro yet (the
- * patch-04/regs split) — literal here, cited from patch 04:190-191. */
 typedef struct {
     UINT32 addr;
     CONST CHAR16 *nm;
@@ -4356,42 +4355,41 @@ typedef struct {
                        * chain continues; FALSE: fail-closed halt */
 } StagePWrite;
 
+#define GEN2_X_EFI(idx, nm, addr, mode, set, clr, mask, expect, adv, ctx) \
+    { addr, L"" #nm, mode, set, clr, mask, expect, adv },
+
 static const StagePWrite u40x_stage_p_writes[] = {
-    /* 1. XP3G PLM gate open — must ride INSIDE the privileged payload
-     * window: host writes are rejected while 0x8e1b0 != 0xffffffff.
-     * ADVISORY: on TU102 this gate never opens in any pre-OS context we
-     * have (locked bits 0-3+7 read back 0xffffff8f from the booter too —
-     * kernel-hypothesis.md CORRECTION 2026-11-01, efi-gen2-port-plan #48
-     * "Pre-OS Gen2 on TU102 is dead"; llm2 run #5 confirms st=0/halt=0
-     * with rb unchanged). The chain must not die here before the truly
-     * testable words 2-8; the OS service re-attempts the gate itself. */
-    { CMP50_REG_PCIE_XP3G_PLM0, L"XP3G_PLM0", STAGE_P_ABS,
-      0xFFFFFFFFu, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu, TRUE },
-    /* 2. PRIV_MISC_1: set 11|13, clear 12|14 */
-    { CMP50_REG_PCIE_MISC1, L"PRIV_MISC_1", STAGE_P_RMW,
-      (1u << 11) | (1u << 13), (1u << 12) | (1u << 14),
-      (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14),
-      (1u << 11) | (1u << 13), FALSE },
-    /* 3. XP3G_VAL0 <- 0 */
-    { CMP50_REG_PCIE_XP3G_VAL0, L"XP3G_VAL0", STAGE_P_ABS,
-      0u, 0u, 0xFFFFFFFFu, 0u, FALSE },
-    /* 4. XP3G_OVR0 <- 1 */
-    { CMP50_REG_PCIE_XP3G_OVR0, L"XP3G_OVR0", STAGE_P_ABS,
-      1u, 0u, 0xFFFFFFFFu, 1u, FALSE },
-    /* 5. VSEC_HIERARCHY: clear 12, set 0 */
-    { 0x00088610u, L"VSEC_HIERARCHY", STAGE_P_RMW,
-      1u, 1u << 12, (1u << 12) | 1u, 1u, FALSE },
-    /* 6. CYA_0: clear 2 (DIS_G2 chicken) */
-    { CMP50_REG_PCIE_CYA0, L"CYA_0", STAGE_P_RMW,
-      0u, 1u << 2, 1u << 2, 0u, FALSE },
-    /* 7. LINK_CONFIG_0 MAX_RATE[19:18] <- 2 */
-    { CMP50_REG_PCIE_CFG0, L"LINK_CONFIG_0", STAGE_P_RMW,
-      2u << 18, 3u << 18, 3u << 18, 2u << 18, FALSE },
-    /* 8. PL_LINK_RATE bits[19:18]: set 0x00040000, mask 0x00060000 —
-     * Turing encoding, NOT the GA100 whole-word 0x00240036. */
-    { CMP50_REG_PCIE_PL_RATE, L"PL_LINK_RATE", STAGE_P_RMW,
-      0x00040000u, 0x00060000u, 0x00060000u, 0x00040000u, FALSE },
+    GEN2_POLICY_WORDS(GEN2_X_EFI)
 };
+#define U40X_STAGEP_COUNT (sizeof(u40x_stage_p_writes) / sizeof(u40x_stage_p_writes[0]))
+_Static_assert(U40X_STAGEP_COUNT == GEN2_POLICY_COUNT, "EFI dialect vs module");
+
+/* Explicit step-outcome classification (T2). The boolean `ok` used to
+ * conflate two different physics — privileged transaction failed (the
+ * frame may never have landed) vs landed-and-rejected readback. The
+ * enum names them; the bench vocabulary (row label OK/MISMATCH, the
+ * advisory and FAIL-CLOSED sentences) is deliberately unchanged — st=
+ * and halt= on the same log row already carry the transaction truth,
+ * so greps from the runbook keep working while the halt decision
+ * becomes a switch over named states. */
+typedef enum {
+    STEP_OK,           /* readback verifies, transaction clean            */
+    STEP_ADVISORY,     /* advisory row wrong (or st-fail there): known
+                        * TU102 pre-OS lock doctrine — chain continues    */
+    STEP_MISMATCH,     /* strict row, readback wrong — fail-closed        */
+    STEP_BOOTER_FAIL,  /* strict row, privileged transaction failed —
+                        * fail-closed (distinct cause, same halt posture) */
+} stagep_step_t;
+
+static stagep_step_t
+stagep_step_classify(EFI_STATUS st, const StagePWrite *w, UINT32 rb)
+{
+    if (GEN2_OK(w, rb) && !EFI_ERROR(st))
+        return STEP_OK;
+    if (w->advisory)
+        return STEP_ADVISORY;
+    return EFI_ERROR(st) ? STEP_BOOTER_FAIL : STEP_MISMATCH;
+}
 
 /* Presence test on the boot ESP via the production u40x_esp_read
  * (same SFS channel the PROM-pin gate uses; a zero-byte marker reads
@@ -4434,11 +4432,12 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
         for (i = 0; i < sizeof(u40x_stage_p_writes) / sizeof(u40x_stage_p_writes[0]); i++) {
             const StagePWrite *w = &u40x_stage_p_writes[i];
             UINT32 rb = mmio_read32(w->addr);
-            BOOLEAN ok = (rb & w->mask) == w->expect;
+            stagep_step_t step = stagep_step_classify(EFI_SUCCESS, w, rb);
             Print(L"stage-p: %u/8 %s rb=0x%08x %s\n",
                   (UINTN)(i + 1), w->nm, rb,
-                  ok ? L"OK" : (w->advisory ? L"LOCKED-ADVISORY" : L"MISMATCH"));
-            if (!ok && !w->advisory)
+                  step == STEP_OK ? L"OK"
+                        : (step == STEP_ADVISORY ? L"LOCKED-ADVISORY" : L"MISMATCH"));
+            if (step == STEP_MISMATCH)
                 all_ok = FALSE;
         }
         Print(all_ok
@@ -4482,7 +4481,7 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
         const StagePWrite *w = &u40x_stage_p_writes[i];
         volatile UINT32 *pv, *pa;
         UINT32 rd, wr, rb;
-        BOOLEAN ok;
+        stagep_step_t step;
 
         /* host read for the RMW seed: safe (diagnostic reads are the
          * xp3g/patch-04 precedent); it is the WRITE that needs privilege */
@@ -4490,7 +4489,7 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
         /* RMW order: clear FIRST then set — overlap between clr and set
          * masks (word 7/8: MAX_RATE fields) is exactly what (rd|set)&~clr
          * got wrong in run #9 (bit18 never reached the payload value). */
-        wr = (w->mode == STAGE_P_ABS) ? w->set : ((rd & ~w->clr) | w->set);
+        wr = GEN2_VALUE(w, rd);   /* clear-then-set: module-owned algebra */
 
         pv = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_VALUE_OFF);
         pa = (volatile UINT32 *)(UINTN)(v67Phys + STAGE_P_SLOT_ADDR_OFF);
@@ -4500,21 +4499,26 @@ u40x_stage_p_gen2(UINT64 wprMetaPhys, UINT64 ucodePhys, UINT64 v67Phys,
 
         st = booter_load_tu102_direct(wprMetaPhys, ucodePhys, band, &booterExit);
         rb = mmio_read32(w->addr);
-        ok = !EFI_ERROR(st) && ((rb & w->mask) == w->expect);
+        step = stagep_step_classify(st, w, rb);
         Print(L"stage-p: %u/8 %s rd=0x%08x wrote=0x%08x st=%r halt=0x%08x "
               L"rb=0x%08x %s\n",
               (UINTN)(i + 1), w->nm, rd, wr, st, booterExit, rb,
-              ok ? L"OK" : L"MISMATCH");
-        if (!ok) {
-            if (w->advisory) {
-                Print(L"stage-p: %u/8 %s LOCKED-ADVISORY (rb=0x%08x) - "
-                      L"known TU102 pre-OS lock, chain continues\n",
-                      (UINTN)(i + 1), w->nm, rb);
-                continue;
-            }
+              step == STEP_OK ? L"OK" : L"MISMATCH");
+        switch (step) {
+        case STEP_OK:
+            break;
+        case STEP_ADVISORY:
+            Print(L"stage-p: %u/8 %s LOCKED-ADVISORY (rb=0x%08x) - "
+                  L"known TU102 pre-OS lock, chain continues\n",
+                  (UINTN)(i + 1), w->nm, rb);
+            break;
+        case STEP_MISMATCH:
+        case STEP_BOOTER_FAIL:
             Print(L"stage-p: FAIL-CLOSED at write %u (%s) - policy incomplete, "
                   L"no kick, Gen2 deferred to the OS\n", (UINTN)(i + 1), w->nm);
             return FALSE;
+        default:
+            break;
         }
     }
     Print(L"stage-p: POLICY_OK - strict words verified by readback "
@@ -6674,13 +6678,13 @@ efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 
     /* ---------- [4] 快捷path：unlock / 直写可粘 ---------- */
     {
-        int cs = cold_state_verdict();
-        if (cs == COLD_ALREADY) {
+        feat_sel_state_t cs = cold_state_verdict();
+        if (cs == FEAT_UNLOCKED) {
             Print(L"[50HX] cold-state: ALREADY_MODIFIED (SS0/SS1 exact) — skip injection\n");
             g_fg_armed = TRUE;
             goto done;
         }
-        if (cs == COLD_PARTIAL) {
+        if (cs == FEAT_HALF) {
             Print(L"[50HX] cold-state: PARTIALLY_MODIFIED (SS0=0x%08x SS1=0x%08x) — refuse injection, chainload untouched\n",
                 mmio_read32(REG_FEAT_OVR_SM_SPD), mmio_read32(REG_FEAT_OVR_SM_SPD_1));
             goto done;

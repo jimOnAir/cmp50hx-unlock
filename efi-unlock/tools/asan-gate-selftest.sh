@@ -45,7 +45,7 @@ typedef char CHAR16; typedef void VOID; typedef int BOOLEAN;
 EOF
 
 python3 - "$SRC" "$WORK/harness.c" "$WORK/poison.c" <<'PYEOF'
-import sys, re
+import sys, re, os
 src = open(sys.argv[1]).read()
 
 def cut(a, b):
@@ -54,7 +54,20 @@ def cut(a, b):
     j = src.index(b, i)
     return src[i:j]
 
-cold   = cut("#define COLD_CLEAN", "/* FINAL-GATE-BEGIN */")   # incl. is_unlocked
+# T3 ontology: the extracted classifier must compile against the REAL
+# shared headers (constants + feat_state), not harness re-spellings —
+# same trick as the harness's own typedefs, minus the includes.
+def shared_h(name):
+    p = os.path.join(os.path.dirname(sys.argv[1]), "..", "common", name)
+    t = open(p).read()
+    return re.sub(r'#include[^\n]*\n', '', t)
+
+fsdefs = shared_h("cmp50hx_regs.h") + shared_h("feat_state.h")
+# cold-state + final-gate (both sides of the unified ontology)
+# FINAL-GATE region minus g_fg_armed: u40x_final_gate is pure, the arm
+# flag lives at the callers — host harness has no use for it (-Werror).
+cold   = fsdefs + cut("static feat_sel_state_t", "/* FINAL-GATE-END */")
+cold   = cold.replace("static BOOLEAN g_fg_armed = FALSE;", "")
 chipid = src[src.index("/* CHIPID-GATE-BEGIN */") + len("/* CHIPID-GATE-BEGIN */"):
              src.index("/* CHIPID-GATE-END */")]
 astd   = cut("struct u40x_asset {", "static struct u40x_asset u40x_assets[]")
@@ -137,6 +150,8 @@ static UINT8 *g_bar;
 #define REG_FEAT_OVR_SM_SPD_1  0x0040966cu   /* CMP50_REG_FEAT_SS1 */
 #define VAL_SS0_UNLOCKED       0x88888888u
 #define VAL_SS1_UNLOCKED       0x00000008u
+/* PLM fixture address (inside the 4 MiB fake BAR0) — u40x_final_gate reads it */
+#define REG_FEAT_OVR_PLM       0x00409650u
 static UINT32 mmio_read32(UINTN off) { UINT32 v; memcpy(&v, g_bar + off, 4); return v; }
 static void mmio_write32_fxt(UINTN off, UINT32 v) { memcpy(g_bar + off, &v, 4); }
 
@@ -270,20 +285,46 @@ static void sha_hex(const VOID *p, UINTN n, char out[65]) {
 int main(void) {
     g_bar = calloc(1, BAR_BYTES);
 
-    /* ---------- ticket-04 cold-state matrix ---------- */
+    /* ---------- ticket-04 cold-state matrix (feat_state.h ontology) ---------- */
     cold_set(0x00000001, 0x00000001);
-    ck("C1 stock card CLEAN", cold_state_verdict() == COLD_CLEAN);
+    ck("C1 stock card STOCK", cold_state_verdict() == FEAT_STOCK);
     cold_set(0x88888888, 0x00000008);
-    ck("C2 exact pair ALREADY", cold_state_verdict() == COLD_ALREADY);
+    ck("C2 exact pair UNLOCKED", cold_state_verdict() == FEAT_UNLOCKED);
     cold_set(0x88888888, 0x00000001);
-    ck("C3 SS0-only PARTIAL", cold_state_verdict() == COLD_PARTIAL);
+    ck("C3 SS0-only HALF", cold_state_verdict() == FEAT_HALF);
     cold_set(0x00000001, 0x00000008);
-    ck("C4 SS1-only PARTIAL", cold_state_verdict() == COLD_PARTIAL);
+    ck("C4 SS1-only HALF", cold_state_verdict() == FEAT_HALF);
     cold_set(0xFFFFFFFF, 0xFFFFFFFF);
-    ck("C5 all-FF (BAR untrusted) is not ALREADY", cold_state_verdict() == COLD_CLEAN);
+    ck("C5 all-FF (BAR untrusted) is not UNLOCKED", cold_state_verdict() == FEAT_STOCK);
     ck("C6 is_unlocked predicate follows verdict",
        (cold_set(0x88888888, 0x00000008), is_unlocked()) &&
        !(cold_set(0x88888888, 0x00000001), is_unlocked()));
+
+    /* ---------- T3 final-gate matrix (u40x_final_gate via feat_final_gate) ---------- */
+    cold_set(0x88888888, 0x00000008); mmio_write32_fxt(0x00409650, 0xFFFFFFFF);
+    log_clear();
+    ck("FG1 open gate + unlocked pair: ok TRUE",
+       u40x_final_gate() && log_has("FINAL-GATE ok:"));
+    mmio_write32_fxt(0x00409650, 0xFFFFFF8F);
+    log_clear();
+    ck("FG2 relocked gate: TRUE, named B2-P33 (not a loss)",
+       u40x_final_gate() && log_has("RELOCKED-GATE"));
+    cold_set(0x88888888, 0x00000001);
+    log_clear();
+    ck("FG3 half latch: REFUSED-STATE PARTIAL FALSE",
+       !u40x_final_gate() && log_has("REFUSED-STATE PARTIAL"));
+    cold_set(0x00000001, 0x00000001);
+    log_clear();
+    ck("FG4 stock selectors at handoff: REFUSED-STATE LOST FALSE",
+       !u40x_final_gate() && log_has("REFUSED-STATE LOST"));
+    cold_set(0x88888888, 0x00000008); mmio_write32_fxt(0x00409650, 0xBADF0000);
+    log_clear();
+    ck("FG5 BADF gate poisons the claim: UNTRUSTED FALSE",
+       !u40x_final_gate() && log_has("UNTRUSTED: badf"));
+    mmio_write32_fxt(0x00409650, 0xFFFFFFFF); cold_set(0x88888888, 0xBADF0001);
+    log_clear();
+    ck("FG6 BADF beats unlocked selector — UNTRUSTED-wins",
+       !u40x_final_gate() && log_has("UNTRUSTED: badf"));
 
     /* ---------- ticket-05 chip-identity observation ---------- */
     log_clear(); mmio_write32_fxt(0x0, 0x162000A1); chipid_gate();

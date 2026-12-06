@@ -451,11 +451,11 @@ chk("EFI: arm #2 gated by is_unlocked() and after the sanitize tail",
 
 # ALREADY_MODIFIED classifies (at [2a]) but NEVER arms; PARTIALLY likewise;
 # refusal paths likewise.
-cold = main.index("if (cs == COLD_ALREADY) {")
+cold = main.index("if (cs == FEAT_UNLOCKED) {")
 cold_end = main.index("goto done;", cold)
 chk("EFI: ALREADY_MODIFIED branch reaches no arm call (skip precedes both)",
     "u40x_canary_arm" not in main[cold:cold_end] and cold_end < min(arms))
-part = main.index("if (cs == COLD_PARTIAL) {")
+part = main.index("if (cs == FEAT_HALF) {")
 part_end = main.index("goto done;", part)
 chk("EFI: PARTIALLY_MODIFIED refusal reaches no arm call",
     "u40x_canary_arm" not in main[part:part_end])

@@ -17,7 +17,8 @@
 # gate watcher), gate re-open success, target clamp 3->2 (fake
 # LNKCAP=Gen2), step-down 3->2 retry on no-training, step-down
 # exhaustion at the Gen2 floor and the --allow-gen1 Gen1 floor,
-# wait-driver late-bind / no-bind, probe-only zero-writes regression.
+# wait-driver late-bind / no-bind, probe-only zero-writes regression,
+# state-table golden (ks_rows is the single home of every result token).
 set -u
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -425,6 +426,37 @@ log_has "$LOG" "event=repair" && rc=1
 log_has "$LOG" "event=gate_reopen" && rc=1
 files_unchanged || rc=1
 report $rc "probe-only regression: repair/service flags change no reads-only" "rc=$RC"
+
+# ---------------------------------------------------------------------------
+# 22. Explicit state machine (T1): ks_rows[] is the single home of every
+# result token. --dump-states renders the table; the harness asserts the
+# table agrees with what the tests grep, the exit/retryable columns match
+# documented service semantics, and no bare result= literals survived in
+# the C source.
+# ---------------------------------------------------------------------------
+out=$("$TOOL" --dump-states)
+rc=$?
+[ "$rc" -eq 0 ] || rc=1
+echo "$out" | head -1 | grep -q $'^state\tresult_token\texit\tretryable\tmeaning' || rc=1
+[ "$(echo "$out" | tail -n +2 | wc -l)" -eq 15 ] || rc=1
+for tok in noop_absent fail_no_pcie_cap fail_no_upstream noop_already_gen2 \
+           skip_gate_closed skip_gate_locked pass_stagep fail_stagep \
+           fail_policy_mismatch pass_retrain fail_retrain fail_no_driver_bind \
+           fail_apply_timeout; do
+    echo "$out" | grep -q $'\t'"$tok"$'\t' || { echo "  missing token row: $tok"; rc=1; }
+done
+# retryable column: exactly the ladder-internal failures re-run in the
+# service apply-cycle; skips/noops/binds are terminal at their level
+echo "$out" | grep -q $'^KS_FAIL_POLICY_MISMATCH\tfail_policy_mismatch\t1\t1' || rc=1
+echo "$out" | grep -q $'^KS_FAIL_RETRAIN\tfail_retrain\t1\t1' || rc=1
+echo "$out" | grep -q $'^KS_GATE_LOCKED\tskip_gate_locked\t0\t0' || rc=1
+echo "$out" | grep -q $'^KS_NO_DRIVER_BIND\tfail_no_driver_bind\t1\t0' || rc=1
+# deliberately tokenless rows (historically silent rc=1 paths)
+echo "$out" | grep -q $'^KS_BAR0_FAIL\t-' || rc=1
+echo "$out" | grep -q $'^KS_CFG_IO_FAIL\t-' || rc=1
+# the table must be the ONLY spelling home
+grep -n '"result=[a-z]' "$here/gen2-kick.c" && rc=1
+report $rc "state table golden: 15 rows, 13 tokens + 2 tokenless, literals retired"
 
 echo
 echo "gen2-service mock harness: $pass passed, $fail failed"
