@@ -24,7 +24,12 @@ Stage-P table `u40x_stage_p_writes[]` in `efi-unlock/unlock50x_v1.c`
 (itself a 1:1 encoding of `patches/cmp50hx/04-cmp50-pcie-gen2.patch`'s
 re-apply expressions and `policy_ok` checks). `--no-repair` keeps the v1
 verify-only fail-closed semantics for the bench fallback tier.
-`--probe-only` (M1) remains **strictly read-only**.
+`--probe-only` (M1) performs **no GPU-register writes**. Its one config-space
+exception is the PCI command mem-enable bit (write table below — only when a
+driver left decoding off; standard PCI bit, logged as `event=mem_enable`).
+Former wording here said "strictly read-only" and contradicted the table
+three lines down; the implementation always matched the table (2026-12-06
+intent check).
 
 ## Layout
 
